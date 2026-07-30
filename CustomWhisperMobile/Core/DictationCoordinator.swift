@@ -163,9 +163,13 @@ final class DictationCoordinator {
         updatePump?.cancel()
         updatePump = nil
 
-        // Migawka, PÓKI jesteśmy na pierwszym planie: dostęp do schowka z tła
-        // nie jest gwarantowany, a po swipe oucie użytkownik już celuje we
-        // Wklej. Pełny wynik nadpisze ją za chwilę.
+        // Migawka, PÓKI jesteśmy na pierwszym planie. Faza 0 na iOS 26.5.2
+        // pokazała, że zapis z tła działa (Z-TLA-OK), więc krok 7 dowiezie
+        // pełny wynik — ale ta migawka zostaje, bo kosztuje nic, a ratuje dwa
+        // przypadki, których tamten test nie pokrywa: wygaśnięcie zasobu tła
+        // w środku `finish()` oraz presję pamięci, gdzie chodzi o zapisanie
+        // czegokolwiek ZANIM uruchomimy inferencję zwiększającą zużycie
+        // pamięci. Apple i tak nie gwarantuje tego kontraktem.
         let snapshot = displayText.trimmingCharacters(in: .whitespacesAndNewlines)
         if !snapshot.isEmpty {
             clipboard.write(snapshot)

@@ -16,7 +16,7 @@ jest kolumna „pierwszy update".
 | RAM po wczytaniu modelu | 28 MB | 21 MB |
 | Czas wczytania modelu (z pobraniem) | 189,2 s | 282,6 s |
 | **Rozmiar modelu na dysku** | **483 254 213 bajtów** | to samo |
-| Zapis do schowka z tła | **niesprawdzone** | niesprawdzone |
+| Zapis do schowka z tła | **Z-TLA-OK** | niesprawdzone |
 
 ## Wyniki na urządzeniu
 
@@ -104,9 +104,25 @@ sklejania.
 2. `AppConstants.streamingChunkSeconds` = **11.0**
 3. Zapowiedź w `DictationView`: „po **kilkunastu** sekundach mówienia"
 
+## Test schowka w tle: Z-TLA-OK
+
+Procedura: schowek ustawiony na `PRZED-TLEM`, swipe out, 3 s pauzy wewnątrz
+`beginBackgroundTask`, zapis `Z-TLA-OK`, powrót i odczyt.
+
+**Wynik: `Z-TLA-OK`.** Zbackgroundowana apka na iOS 26.5.2 **może** pisać do
+`UIPasteboard`. Czyli po swipe'cie użytkownik dostaje pełny wynik `finish()`,
+a nie tylko migawkę sprzed finalizacji — główna ścieżka apki („swipe = stop =
+kopiuj") działa w całości.
+
+**Dwufazowy zapis w `DictationCoordinator.stop()` mimo to zostaje.** Nie jest
+już jedyną obroną, ale nadal jest tania i nadal ratuje dwa przypadki, których
+ten test nie pokrywa: zawieszenie procesu przed końcem `finish()` (gdy zasób tła
+wygaśnie) oraz presję pamięci, gdzie chodzi o zapisanie czegokolwiek **zanim**
+uruchomimy inferencję zwiększającą zużycie pamięci. Apple i tak tego nie
+gwarantuje kontraktem — wynik jest obserwacją z jednej wersji iOS, nie
+obietnicą.
+
 ## Czego ten pomiar NIE rozstrzygnął
 
-- **Zapis do `UIPasteboard` z tła** — wymaga ręcznego swipe'a na urządzeniu.
-  Dwufazowy zapis w `DictationCoordinator.stop()` zostaje niezależnie od wyniku.
 - Peak RAM przy dyktowaniu 10-minutowym (tu mierzono 60 s) — punkt 21 listy
   kontrolnej fazy 5.

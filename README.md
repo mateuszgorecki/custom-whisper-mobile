@@ -99,15 +99,16 @@ Faza 0 na iPhonie 15 zamknęła największe ryzyka projektu:
   budżecie 25 s, więc ryzyko „nie zdążymy domknąć po swipe oucie" znika.
 - **Model waży 483 MB**, nie ~600 MB jak zakładał spec.
 
-Zostały dwie niewiadome:
+- **Zapis do schowka z tła działa** (iOS 26.5.2) — po swipe'cie w schowku ląduje
+  pełny wynik `finish()`, nie sama migawka. Dwufazowy zapis zostaje mimo to:
+  Apple tego nie gwarantuje kontraktem, a migawka nadal ratuje wygaśnięcie
+  zasobu tła i presję pamięci.
+
+Została jedna niewiadoma:
 
 | Co | Gdzie siedzi | Jak rozstrzygnąć |
 |---|---|---|
-| Czy zbackgroundowana apka może pisać do `UIPasteboard` | dwufazowy zapis w `DictationCoordinator.stop()` | test schowka w spike'u (ręczny swipe) |
 | Czy „Dyktuj" pojawia się na liście Back Tapa bez budowania skrótu | — | faza 5, punkt 1a |
-
-Kod jest napisany tak, żeby **każda** odpowiedź była bezpieczna: migawka do
-schowka leci przed inferencją niezależnie od wyniku testu schowka.
 
 ## Testy
 
