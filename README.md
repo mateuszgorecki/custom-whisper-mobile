@@ -6,8 +6,9 @@ wróć do swojej apki i wklej.
 Nic nie opuszcza telefonu — poza jednorazowym pobraniem modelu.
 
 > **Status: kod kompletny, niezweryfikowany na urządzeniu.** Cała logika ma
-> testy jednostkowe (50, zielone na symulatorze), ale faza 0 (pomiar
-> streamingu) i faza 5 (lista kontrolna na iPhonie) czekają na sprzęt.
+> testy jednostkowe (50, zielone), a faza 0 przeszła na symulatorze —
+> transkrypcja polskiego wychodzi bardzo dobrze. Peak RAM, opóźnienie na ANE
+> i lista kontrolna fazy 5 czekają na iPhone'a.
 > Szczegóły w sekcji [Czego jeszcze nie wiemy](#czego-jeszcze-nie-wiemy).
 
 ## Jak działa
@@ -18,9 +19,14 @@ nagrywanie. NVIDIA Parakeet TDT v3 (CoreML, Apple Neural Engine, przez
 strumieniowo. Wyjście z apki finalizuje transkrypcję i wrzuca ją do schowka.
 
 Tekst na ekranie pojawia się **oknami**, nie słowo po słowie: FluidAudio
-przetwarza fragmenty o stałej długości, więc pierwszy fragment widać po kilku
-sekundach mówienia. Wskaźnik poziomu działa od pierwszej sekundy — po nim widać,
-że apka słucha.
+przetwarza fragmenty o stałej długości, więc pierwszy fragment widać dopiero po
+**kilkunastu sekundach** mówienia (okno 11 s + 2 s prawego kontekstu). Wskaźnik
+poziomu działa od pierwszej sekundy — po nim widać, że apka słucha.
+
+Okno 11 s to wynik pomiaru, nie domyślna wartość: krótsze okna wypadły **gorzej
+w obu wymiarach naraz** — wolniej (więcej kontekstu do przeliczenia na każdą
+sekundę postępu) i mniej dokładnie (na granicach okien duplikują się sylaby).
+Szczegóły w [pomiarze fazy 0](docs/superpowers/measurements/faza-0-spike.md).
 
 ## Wymagania
 
@@ -80,16 +86,28 @@ nagrywania spoza pierwszego planu, więc apka musi wejść na wierzch.
 Dwie rzeczy są w kodzie założeniami, nie pomiarami — obie do rozstrzygnięcia
 przy pierwszym uruchomieniu na iPhonie:
 
+Faza 0 rozstrzygnęła dwie rzeczy definitywnie, bo nie zależą od sprzętu:
+
+- **Polski w Parakeecie v3 jest bardzo dobry** — nazwy własne, fleksja i
+  interpunkcja wychodzą sensownie na zwykłej rozmowie (nie czytaniu studyjnym).
+  Ryzyko „trzeba będzie przesiąść się na WhisperKit" jest zamknięte.
+- **Model waży 483 MB**, nie ~600 MB jak zakładał spec.
+
+Zostały trzy niewiadome, wszystkie wymagające fizycznego iPhone'a:
+
 | Co | Gdzie siedzi | Jak rozstrzygnąć |
 |---|---|---|
-| Czy A16 wyrabia ze streamingiem (peak RAM, opóźnienie) | `AppConstants.streamingChunkSeconds = 3.0` | faza 0, drabinka 3 → 5 → 11 |
-| Rozmiar modelu na dysku (używany do paska postępu) | `AppConstants.expectedModelBytes = 600_000_000` | faza 0 |
-| Czy zbackgroundowana apka może pisać do `UIPasteboard` | dwufazowy zapis w `DictationCoordinator.stop()` | faza 0, test schowka |
+| Peak RAM i opóźnienie na A16 (ANE) | `AppConstants.streamingChunkSeconds = 11.0` | powtórz fazę 0 na urządzeniu |
+| Czy zbackgroundowana apka może pisać do `UIPasteboard` | dwufazowy zapis w `DictationCoordinator.stop()` | faza 0, test schowka (ręczny swipe) |
 | Czy „Dyktuj" pojawia się na liście Back Tapa bez budowania skrótu | — | faza 5, punkt 1a |
 
 Kod jest napisany tak, żeby **każda** odpowiedź była bezpieczna: migawka do
-schowka leci przed inferencją niezależnie od wyniku testu schowka, a zmiana
-okna streamingu to podmiana jednej stałej.
+schowka leci przed inferencją niezależnie od wyniku testu schowka.
+
+Uwaga na przyszłość: gdyby okno 11 s oblało bramkę opóźnienia na A16,
+**skracanie `streamingChunkSeconds` sytuacji nie poprawi** — pomiar pokazał, że
+krótsze okna są wolniejsze. Wtedy tnij `rightContextSeconds` w
+`StreamingTranscriber`.
 
 ## Testy
 

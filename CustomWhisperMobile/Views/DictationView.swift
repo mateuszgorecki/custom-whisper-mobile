@@ -142,10 +142,11 @@ struct DictationView: View {
         ScrollView {
             if coordinator.displayText.isEmpty {
                 // FluidAudio oddaje tekst całymi oknami, więc pusty ekran na
-                // starcie nagrywania jest normalny — przy oknie 3 s to ~5 s.
-                // Musi wyglądać na czekanie, nie na zawieszenie.
+                // starcie nagrywania jest normalny — przy oknie 11 s z fazy 0
+                // to ~13 s. Musi wyglądać na czekanie, nie na zawieszenie,
+                // stąd jawna zapowiedź zamiast samego migającego kursora.
                 Text(coordinator.state.isRecording
-                     ? "Słucham… pierwszy fragment tekstu pojawi się po kilku sekundach mówienia."
+                     ? "Słucham… pierwszy fragment tekstu pojawi się po kilkunastu sekundach mówienia."
                      : "Stuknij mikrofon albo dwa razy w plecki telefonu.")
                     .foregroundStyle(.tertiary)
                     .frame(maxWidth: .infinity, alignment: .leading)
