@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Ikona: mikrofon rozpuszczający się w tekście</title>
+  <desc>Kapsuła mikrofonu w koszyczku, przechodząca w akapit trzech poziomych
+  linii tekstu ze skróconą ostatnią linią. Dwa kolory, bez gradientów:
+  ciemnozielone tło #12301F, subject off-white #F2F0EA.</desc>
+
+  <!-- Tło: jednolita ciemna zieleń, bez gradientu -->
+  <rect x="0" y="0" width="1024" height="1024" fill="#12301F"/>
+
+  <g id="subject" fill="#F2F0EA">
+    <!-- Kapsuła. Wąska i wysoka (proporcja 1:2), bo przy 1:1,2 czyta się
+         jak jajko, a nie jak mikrofon. -->
+    <rect x="437" y="168" width="150" height="286" rx="75"/>
+
+    <!-- Koszyczek: to on robi z pigułki mikrofon. Rysowany jako gruby łuk
+         z zaokrąglonymi końcami — przy 40 px cienki kontur by zniknął. -->
+    <path d="M 379 372 A 133 133 0 0 0 645 372"
+          fill="none" stroke="#F2F0EA" stroke-width="46" stroke-linecap="round"/>
+    <!-- Nóżka łącząca koszyczek z tekstem -->
+    <rect x="489" y="516" width="46" height="68" rx="23"/>
+
+    <!-- Akapit: wspólna lewa krawędź i malejące długości. Linie wyśrodkowane
+         czytałyby się jak korektor graficzny dźwięku; poszarpany prawy margines
+         to uniwersalny znak tekstu, a o to chodzi w całej ikonie. -->
+    <rect x="352" y="619" width="320" height="58" rx="29"/>
+    <rect x="352" y="713" width="272" height="58" rx="29"/>
+    <rect x="352" y="807" width="180" height="58" rx="29"/>
+  </g>
+</svg>
