@@ -484,6 +484,49 @@ struct DictationCoordinatorEdgeTests {
         #expect(rig.background.endCount == 1)
     }
 
+    /// Regresja błędu z iPhone'a 15: po swipe oucie schowek zostawał pusty.
+    /// Prolog finalizacji siedział wewnątrz `async stop()`, wołanego jako
+    /// `Task { await … }` — a ciało `Task` nie rusza w tej samej turze pętli
+    /// zdarzeń, więc iOS zawieszał proces przed zapisem do schowka.
+    ///
+    /// Test celowo NIE zawiera `await` między akcją a asercjami: sprawdza, że
+    /// wszystko krytyczne dzieje się synchronicznie.
+    @Test("beginFinalization zapisuje schowek i bierze zasób tła bez żadnego await")
+    func backgroundPrologueIsSynchronous() async {
+        let rig = DictationCoordinatorStartStopTests.makeRig()
+        rig.coordinator.markModelReady()
+        await rig.coordinator.start()
+        rig.asr.emit("tekst przed swipe", confirmed: true)
+        try? await Task.sleep(for: .milliseconds(80))
+
+        // Odpowiednik scenePhase == .background. Ani jednego `await` dalej.
+        rig.coordinator.beginFinalization()
+
+        #expect(rig.clipboard.written == ["tekst przed swipe"])
+        #expect(rig.background.beginCount == 1)
+        #expect(rig.drafts.stored == "tekst przed swipe")
+        #expect(rig.coordinator.state == .finalizing)
+        #expect(!rig.tap.isRunning)
+    }
+
+    @Test("prolog i stop nie dublują zasobu tła ani nie gubią wyniku")
+    func prologueThenStopIsNotDoubled() async {
+        let rig = DictationCoordinatorStartStopTests.makeRig()
+        rig.coordinator.markModelReady()
+        rig.asr.finalText = "pełny tekst"
+
+        await rig.coordinator.start()
+        rig.coordinator.beginFinalization()
+        await rig.coordinator.stop()
+
+        #expect(rig.coordinator.state == .idle)
+        #expect(rig.clipboard.written.last == "pełny tekst")
+        #expect(rig.records.saved.count == 1)
+        // Niezwrócony albo podwójnie wzięty zasób tła kończy się ubiciem apki.
+        #expect(rig.background.beginCount == 1)
+        #expect(rig.background.endCount == 1)
+    }
+
     @Test("czas trwania rekordu liczony z zegara wstrzykniętego")
     func durationUsesInjectedClock() async {
         let log = CallLog()

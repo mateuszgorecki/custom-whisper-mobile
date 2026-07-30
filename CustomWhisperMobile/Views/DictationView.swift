@@ -160,6 +160,15 @@ struct DictationView: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
+                    // Poza przyciskiem także menu z przytrzymania — to odruch,
+                    // którego ludzie próbują pierwszy, zanim poszukają przycisku.
+                    .contextMenu {
+                        Button {
+                            UIPasteboard.general.string = coordinator.displayText
+                        } label: {
+                            Label("Kopiuj całość", systemImage: "doc.on.doc")
+                        }
+                    }
             }
         }
         .frame(maxHeight: .infinity)
@@ -171,6 +180,25 @@ struct DictationView: View {
                 LevelMeter(level: coordinator.level)
                     .frame(height: 6)
                     .padding(.horizontal, 40)
+            }
+
+            // Tekst po stopie jest już w schowku, ale nie zawsze — przerwana
+            // finalizacja albo powrót do starego dyktowania zostawiają go tylko
+            // na ekranie. Zaznaczanie całości palcem jest wtedy karą, więc
+            // kopiowanie musi być jednym stuknięciem.
+            if !coordinator.state.isRecording, !coordinator.displayText.isEmpty {
+                Button {
+                    UIPasteboard.general.string = coordinator.displayText
+                    withAnimation { showCopied = true }
+                    Task {
+                        try? await Task.sleep(for: .seconds(2))
+                        withAnimation { showCopied = false }
+                    }
+                } label: {
+                    Label("Kopiuj tekst", systemImage: "doc.on.doc")
+                        .font(.subheadline.weight(.medium))
+                }
+                .buttonStyle(.bordered)
             }
 
             Text(coordinator.state.statusText)

@@ -74,8 +74,16 @@ struct CustomWhisperMobileApp: App {
             case .active:
                 handleActivation()
             case .background:
-                // Wyjście z apki finalizuje dyktowanie: migawka tekstu jest już
-                // w schowku, a `stop()` dokańcza resztę w zasobie tła.
+                // Kolejność jest tu kluczowa i NIE wolno jej upraszczać do
+                // samego `Task { await coordinator.stop() }`. Ciało `Task` nie
+                // rusza w tej samej turze pętli zdarzeń, a iOS może zawiesić
+                // proces natychmiast po zejściu z pierwszego planu — wtedy nie
+                // wykona się ani zasób tła, ani zapis do schowka, i po swipe
+                // oucie użytkownik ma pusty schowek.
+                //
+                // Prolog jest synchroniczny i bierze zasób tła; dopiero pod
+                // jego ochroną `stop()` dokańcza inferencję.
+                coordinator.beginFinalization()
                 Task { await coordinator.stop() }
             default:
                 break

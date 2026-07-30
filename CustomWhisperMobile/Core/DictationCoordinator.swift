@@ -30,6 +30,10 @@ final class DictationCoordinator {
     private var audioContinuation: AsyncStream<AVAudioPCMBuffer>.Continuation?
     private var startedAt: Date?
 
+    /// Przekazane z synchronicznego prologu do asynchronicznej reszty stopu.
+    private var pendingSnapshot = ""
+    private var pendingDuration: TimeInterval = 0
+
     init(
         tap: AudioTapping,
         transcriber: Transcribing,
@@ -146,12 +150,24 @@ final class DictationCoordinator {
         pumpUpdates()
     }
 
-    func stop() async {
+    /// **Synchroniczny** prolog finalizacji: zatrzymuje mikrofon, bierze zasób
+    /// tła i wrzuca migawkę tekstu do schowka.
+    ///
+    /// Musi być synchroniczny i musi dać się zawołać **wprost** z obsługi
+    /// `scenePhase == .background`, bez opakowania w `Task`. Ciało `Task` nie
+    /// zaczyna się wykonywać w tej samej turze pętli zdarzeń, a iOS potrafi
+    /// zawiesić proces zaraz po zejściu z pierwszego planu — wtedy nie wykona
+    /// się ani zasób tła, ani zapis do schowka, i użytkownik po swipe oucie
+    /// wraca do docelowej apki z pustym schowkiem. Dokładnie ten błąd
+    /// zaobserwowano na iPhonie 15.
+    ///
+    /// Idempotentny: powtórne wywołanie w stanie `.finalizing` nic nie robi.
+    func beginFinalization() {
         guard state == .recording else { return }
         state = .finalizing
 
-        // Finalizacja musi przeżyć swipe out — bez zasobu tła iOS zawiesza
-        // proces w środku `finish()`.
+        // Zasób tła MUSI zostać wzięty tutaj — po powrocie z tej metody proces
+        // może zostać zawieszony w dowolnym momencie.
         background.begin("finalizacja dyktowania")
 
         tap.stop()
@@ -164,20 +180,31 @@ final class DictationCoordinator {
         updatePump = nil
 
         // Migawka, PÓKI jesteśmy na pierwszym planie. Faza 0 na iOS 26.5.2
-        // pokazała, że zapis z tła działa (Z-TLA-OK), więc krok 7 dowiezie
-        // pełny wynik — ale ta migawka zostaje, bo kosztuje nic, a ratuje dwa
-        // przypadki, których tamten test nie pokrywa: wygaśnięcie zasobu tła
-        // w środku `finish()` oraz presję pamięci, gdzie chodzi o zapisanie
-        // czegokolwiek ZANIM uruchomimy inferencję zwiększającą zużycie
-        // pamięci. Apple i tak nie gwarantuje tego kontraktem.
+        // pokazała, że zapis z tła działa (Z-TLA-OK), więc pełny wynik i tak
+        // dojedzie — ale ta migawka zostaje, bo kosztuje nic, a ratuje trzy
+        // przypadki: wygaśnięcie zasobu tła w środku `finish()`, presję
+        // pamięci (zapisz cokolwiek ZANIM ruszy inferencja podnosząca zużycie
+        // pamięci) oraz zawieszenie procesu tuż po zejściu w tło.
         let snapshot = displayText.trimmingCharacters(in: .whitespacesAndNewlines)
         if !snapshot.isEmpty {
             clipboard.write(snapshot)
             drafts.save(snapshot)
         }
+        pendingSnapshot = snapshot
 
-        let duration = startedAt.map { now().timeIntervalSince($0) } ?? 0
+        pendingDuration = startedAt.map { now().timeIntervalSince($0) } ?? 0
         startedAt = nil
+    }
+
+    func stop() async {
+        // Przycisk stopu i Back Tap wchodzą tędy: prolog jeszcze się nie
+        // wykonał. Przy swipe oucie wykonał się już synchronicznie i to
+        // wywołanie jest wtedy pustym przebiegiem.
+        beginFinalization()
+        guard state == .finalizing else { return }
+
+        let snapshot = pendingSnapshot
+        let duration = pendingDuration
 
         let text: String
         do {
