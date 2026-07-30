@@ -31,9 +31,22 @@ struct ModelGateView: View {
                 if needsDownload {
                     ProgressView(value: progress)
                         .padding(.horizontal, 48)
-                    Text("\(Int(progress * 100))%")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                    // Kręciołek obok procentów jest celowo redundantny: postęp
+                    // pobierania szacujemy z rozmiarów plików, a ten szacunek
+                    // może chwilowo stanąć (patrz `ModelStore.inFlightDownloadBytes`).
+                    // Stojący pasek bez żadnego ruchu na ekranie wygląda jak
+                    // zawieszona apka i prowokuje do zabicia jej w połowie
+                    // pobierania 483 MB.
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("\(Int(progress * 100))% z ~483 MB")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("Duże pliki pobierają się w całości, więc pasek potrafi\nprzez chwilę stać w miejscu. To normalne.")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .multilineTextAlignment(.center)
                 } else {
                     ProgressView()
                 }

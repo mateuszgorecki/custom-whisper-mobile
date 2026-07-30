@@ -170,11 +170,39 @@ final class ModelStore {
                 try? await Task.sleep(for: .milliseconds(500))
                 guard let self else { return }
                 let bytes = Self.directorySize(self.cacheDirectory)
+                    + Self.inFlightDownloadBytes()
                 let fraction = Double(bytes) / Double(AppConstants.expectedModelBytes)
                 // Zatrzymaj się na 0,99 — jedynkę stawia dopiero udane wczytanie.
                 self.setProgress(min(max(fraction, 0.01), 0.99))
             }
         }
+    }
+
+    /// Bajty pliku pobieranego właśnie przez URLSession.
+    ///
+    /// Bez tego pasek postępu stoi. `DownloadUtils.performChunkedDownload`
+    /// (wbrew nazwie) woła `URLSession.download(for:)`, które pisze do własnego
+    /// katalogu tymczasowego i przenosi plik do katalogu modelu **dopiero po
+    /// pobraniu całości**. Ponieważ jeden plik — `Encoder.mlmodelc/weights/weight.bin`
+    /// — to 424 MB z 483 MB, sumowanie samego katalogu modelu pokazuje 4% przez
+    /// kilka minut, a potem skok na ~92%.
+    ///
+    /// `CFNetworkDownload_*.tmp` w `NSTemporaryDirectory()` to szczegół
+    /// implementacyjny CFNetwork, nie API. Dlatego brak dopasowania **nie jest
+    /// błędem**: wracamy wtedy do postępu liczonego po ukończonych plikach,
+    /// czyli do zachowania sprzed tej poprawki.
+    private static func inFlightDownloadBytes() -> Int64 {
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+        guard let items = try? FileManager.default.contentsOfDirectory(
+            at: tmp, includingPropertiesForKeys: [.fileSizeKey]
+        ) else { return 0 }
+
+        var total: Int64 = 0
+        for file in items where file.lastPathComponent.hasPrefix("CFNetworkDownload") {
+            let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
+            total += Int64(size ?? 0)
+        }
+        return total
     }
 
     private static func freeBytes() -> Int64 {
