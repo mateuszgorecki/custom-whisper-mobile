@@ -5,10 +5,10 @@ wróć do swojej apki i wklej.
 
 Nic nie opuszcza telefonu — poza jednorazowym pobraniem modelu.
 
-> **Status: kod kompletny, niezweryfikowany na urządzeniu.** Cała logika ma
-> testy jednostkowe (50, zielone), a faza 0 przeszła na symulatorze —
-> transkrypcja polskiego wychodzi bardzo dobrze. Peak RAM, opóźnienie na ANE
-> i lista kontrolna fazy 5 czekają na iPhone'a.
+> **Status: kod kompletny, faza 0 zmierzona na iPhonie 15.** Cała logika ma
+> testy jednostkowe (50, zielone). Model mieści się w 29 MB RAM, transkrypcja
+> polskiego wychodzi bardzo dobrze, `finish()` trwa 0,09 s. Zostaje lista
+> kontrolna fazy 5 i test schowka w tle.
 > Szczegóły w sekcji [Czego jeszcze nie wiemy](#czego-jeszcze-nie-wiemy).
 
 ## Jak działa
@@ -23,9 +23,11 @@ przetwarza fragmenty o stałej długości, więc pierwszy fragment widać dopier
 **kilkunastu sekundach** mówienia (okno 11 s + 2 s prawego kontekstu). Wskaźnik
 poziomu działa od pierwszej sekundy — po nim widać, że apka słucha.
 
-Okno 11 s to wynik pomiaru, nie domyślna wartość: krótsze okna wypadły **gorzej
-w obu wymiarach naraz** — wolniej (więcej kontekstu do przeliczenia na każdą
-sekundę postępu) i mniej dokładnie (na granicach okien duplikują się sylaby).
+Okno 11 s to wynik pomiaru na iPhonie 15, nie domyślna wartość. Krótsze okna
+pokazują tekst szybciej (przy 3 s już po ~2 s mówienia), ale **psują tekst
+końcowy** — na granicach okien duplikują się sylaby (`użytkownikami.ikami`,
+`przekażą.żemy`). Ponieważ to właśnie tekst z `finish()` ląduje w schowku,
+wybrano jakość zamiast responsywności.
 Szczegóły w [pomiarze fazy 0](docs/superpowers/measurements/faza-0-spike.md).
 
 ## Wymagania
@@ -86,28 +88,26 @@ nagrywania spoza pierwszego planu, więc apka musi wejść na wierzch.
 Dwie rzeczy są w kodzie założeniami, nie pomiarami — obie do rozstrzygnięcia
 przy pierwszym uruchomieniu na iPhonie:
 
-Faza 0 rozstrzygnęła dwie rzeczy definitywnie, bo nie zależą od sprzętu:
+Faza 0 na iPhonie 15 zamknęła największe ryzyka projektu:
 
 - **Polski w Parakeecie v3 jest bardzo dobry** — nazwy własne, fleksja i
   interpunkcja wychodzą sensownie na zwykłej rozmowie (nie czytaniu studyjnym).
   Ryzyko „trzeba będzie przesiąść się na WhisperKit" jest zamknięte.
+- **Pamięć to nie problem** — 29 MB peak wobec limitu 1500 MB. A16 z 6 GB nie
+  jest tu wąskim gardłem, wbrew obawom ze specu.
+- **Okno finalizacji po swipe'cie jest darmowe** — `finish()` trwa 0,09 s przy
+  budżecie 25 s, więc ryzyko „nie zdążymy domknąć po swipe oucie" znika.
 - **Model waży 483 MB**, nie ~600 MB jak zakładał spec.
 
-Zostały trzy niewiadome, wszystkie wymagające fizycznego iPhone'a:
+Zostały dwie niewiadome:
 
 | Co | Gdzie siedzi | Jak rozstrzygnąć |
 |---|---|---|
-| Peak RAM i opóźnienie na A16 (ANE) | `AppConstants.streamingChunkSeconds = 11.0` | powtórz fazę 0 na urządzeniu |
-| Czy zbackgroundowana apka może pisać do `UIPasteboard` | dwufazowy zapis w `DictationCoordinator.stop()` | faza 0, test schowka (ręczny swipe) |
+| Czy zbackgroundowana apka może pisać do `UIPasteboard` | dwufazowy zapis w `DictationCoordinator.stop()` | test schowka w spike'u (ręczny swipe) |
 | Czy „Dyktuj" pojawia się na liście Back Tapa bez budowania skrótu | — | faza 5, punkt 1a |
 
 Kod jest napisany tak, żeby **każda** odpowiedź była bezpieczna: migawka do
 schowka leci przed inferencją niezależnie od wyniku testu schowka.
-
-Uwaga na przyszłość: gdyby okno 11 s oblało bramkę opóźnienia na A16,
-**skracanie `streamingChunkSeconds` sytuacji nie poprawi** — pomiar pokazał, że
-krótsze okna są wolniejsze. Wtedy tnij `rightContextSeconds` w
-`StreamingTranscriber`.
 
 ## Testy
 
