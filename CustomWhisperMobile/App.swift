@@ -10,6 +10,8 @@ struct CustomWhisperMobileApp: App {
     @State private var modelStore: ModelStore
     @State private var coordinator: DictationCoordinator
 
+    @Environment(\.scenePhase) private var scenePhase
+
     // @MainActor jest konieczne: ModelStore, DictationCoordinator i RecordStore
     // są izolowane do głównego aktora, a domyślny init struktury App nie jest.
     @MainActor
@@ -43,8 +45,42 @@ struct CustomWhisperMobileApp: App {
                 onPrepareModel: { Task { await prepareModel() } }
             )
             .task { start() }
+            .onReceive(NotificationCenter.default.publisher(
+                for: PendingDictationRequest.didRequestNotification
+            )) { _ in
+                handleActivation()
+            }
         }
         .modelContainer(container)
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active:
+                handleActivation()
+            case .background:
+                // Wyjście z apki finalizuje dyktowanie: migawka tekstu jest już
+                // w schowku, a `stop()` dokańcza resztę w zasobie tła.
+                Task { await coordinator.stop() }
+            default:
+                break
+            }
+        }
+    }
+
+    private func handleActivation() {
+        guard PendingDictationRequest.shared.consume() else { return }
+
+        let modelWasOnDisk = modelStore.modelsExistOnDisk()
+        Task {
+            if !modelStore.isReady {
+                await prepareModel()
+                // Po świeżym pobraniu 600 MB nie zaczynamy nagrywać — od
+                // stuknięcia w plecki minęły minuty. Ekran jest gotowy,
+                // decyzja należy do użytkownika.
+                guard modelWasOnDisk else { return }
+            }
+            guard modelStore.isReady else { return }
+            await coordinator.toggle()
+        }
     }
 
     private func start() {
