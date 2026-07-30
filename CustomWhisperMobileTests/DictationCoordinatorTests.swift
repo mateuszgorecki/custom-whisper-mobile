@@ -527,6 +527,48 @@ struct DictationCoordinatorEdgeTests {
         #expect(rig.background.endCount == 1)
     }
 
+    /// Zmierzone na iPhonie 15: zapis do `UIPasteboard` wykonany w
+    /// `scenePhase == .background` jest odrzucany (`PBErrorDomain Code=11`),
+    /// więc migawka musi lecieć wcześniej — na `.inactive` — i **nie może**
+    /// przerywać nagrywania, bo `.inactive` przychodzi też przy Centrum
+    /// sterowania.
+    @Test("migawka na .inactive kopiuje tekst i nie przerywa nagrywania")
+    func inactiveSnapshotKeepsRecording() async throws {
+        let rig = DictationCoordinatorStartStopTests.makeRig()
+        rig.coordinator.markModelReady()
+        await rig.coordinator.start()
+        rig.asr.emit("tekst w trakcie", confirmed: true)
+        try await Task.sleep(for: .milliseconds(80))
+
+        rig.coordinator.snapshotToClipboard()
+
+        #expect(rig.clipboard.written == ["tekst w trakcie"])
+        #expect(rig.coordinator.state == .recording)
+        #expect(rig.tap.isRunning)
+        #expect(rig.background.beginCount == 0)
+    }
+
+    @Test("migawka bez tekstu nie nadpisuje schowka")
+    func inactiveSnapshotIgnoresEmptyText() async {
+        let rig = DictationCoordinatorStartStopTests.makeRig()
+        rig.coordinator.markModelReady()
+        await rig.coordinator.start()
+
+        rig.coordinator.snapshotToClipboard()
+
+        #expect(rig.clipboard.written.isEmpty)
+    }
+
+    @Test("migawka poza nagrywaniem nic nie robi")
+    func inactiveSnapshotOnlyWhileRecording() {
+        let rig = DictationCoordinatorStartStopTests.makeRig()
+        rig.coordinator.markModelReady()
+
+        rig.coordinator.snapshotToClipboard()
+
+        #expect(rig.clipboard.written.isEmpty)
+    }
+
     @Test("czas trwania rekordu liczony z zegara wstrzykniętego")
     func durationUsesInjectedClock() async {
         let log = CallLog()

@@ -73,6 +73,12 @@ struct CustomWhisperMobileApp: App {
             switch phase {
             case .active:
                 handleActivation()
+            case .inactive:
+                // OSTATNI moment, w którym iOS pozwala pisać do schowka.
+                // Zmierzone na iPhonie 15: zapis wykonany już w `.background`
+                // wraca z `PBErrorDomain Code=11`, nawet z ważnym zasobem tła.
+                // Dlatego migawka leci tutaj, a nie razem z finalizacją.
+                coordinator.snapshotToClipboard()
             case .background:
                 // Kolejność jest tu kluczowa i NIE wolno jej upraszczać do
                 // samego `Task { await coordinator.stop() }`. Ciało `Task` nie
@@ -83,6 +89,7 @@ struct CustomWhisperMobileApp: App {
                 //
                 // Prolog jest synchroniczny i bierze zasób tła; dopiero pod
                 // jego ochroną `stop()` dokańcza inferencję.
+                dictationLog.notice("scenePhase: background")
                 coordinator.beginFinalization()
                 Task { await coordinator.stop() }
             default:

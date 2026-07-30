@@ -15,8 +15,12 @@ final class BackgroundActivity: BackgroundActivityGranting {
         guard identifier == .invalid else { return }
         identifier = UIApplication.shared.beginBackgroundTask(withName: name) {
             // Wygaśnięcie: zasób trzeba zwrócić, inaczej watchdog ubija apkę.
+            dictationLog.error("zasob tla WYGASL przed koncem finalizacji")
             Task { @MainActor [weak self] in self?.end() }
         }
+        dictationLog.notice(
+            "zasob tla: \(self.identifier == .invalid ? "ODMOWA" : "przyznany"), pozostalo \(UIApplication.shared.backgroundTimeRemaining) s"
+        )
     }
 
     func end() {

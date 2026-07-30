@@ -1,6 +1,32 @@
 import AVFoundation
 import Foundation
 import Observation
+import os
+
+/// Diagnostyka ścieżki stopu. Zostaje w kodzie: to jedyna ścieżka, której nie
+/// da się obserwować z symulatora ani z testów, a jej cicha awaria objawia się
+/// pustym schowkiem — czyli wygląda jak „apka nie działa", bez żadnej wskazówki.
+/// Pisze obydwoma kanałami naraz: `os_log` widać w Konsoli i w Xcode, a `print`
+/// w `devicectl --console`. Bez tego drugiego diagnostyka ścieżki stopu
+/// wymagałaby podpiętego Xcode'a, czyli dokładnie tego, czego przy testowaniu
+/// swipe outa nie chcemy mieć na drodze.
+struct DictationLog {
+    private let logger = Logger(
+        subsystem: "com.customwhisper.mobile.CustomWhisperMobile", category: "dictation"
+    )
+
+    func notice(_ message: String) {
+        logger.notice("\(message, privacy: .public)")
+        print("[DICTATION] \(message)")
+    }
+
+    func error(_ message: String) {
+        logger.error("\(message, privacy: .public)")
+        print("[DICTATION][BLAD] \(message)")
+    }
+}
+
+let dictationLog = DictationLog()
 
 /// Jedyny właściciel stanu dyktowania. Skleja mikrofon, silnik ASR, schowek i
 /// magazyny — sam nie wie nic o AVFoundation ani o FluidAudio.
@@ -150,6 +176,28 @@ final class DictationCoordinator {
         pumpUpdates()
     }
 
+    /// Wrzuca bieżący tekst do schowka **nie zmieniając stanu** — nagrywanie
+    /// leci dalej.
+    ///
+    /// Wołane przy `scenePhase == .inactive`, czyli w ostatnim momencie, w
+    /// którym iOS jeszcze pozwala pisać do `UIPasteboard`. Pomiar na iPhonie 15
+    /// (iOS 26.5.2) pokazał, że zapis wykonany już w `.background` jest
+    /// odrzucany — `PBErrorDomain Code=11` — i to niezależnie od posiadania
+    /// zasobu tła. Bez tego haka cała ścieżka „swipe = wklej" nie działa.
+    ///
+    /// Skutek uboczny przyjęty świadomie: `.inactive` przychodzi też przy
+    /// otwarciu Centrum sterowania czy banerze powiadomienia, więc schowek
+    /// bywa nadpisywany bez wyjścia z apki. To cena za jedyną działającą wersję
+    /// głównej ścieżki.
+    func snapshotToClipboard() {
+        guard state == .recording else { return }
+        let snapshot = displayText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !snapshot.isEmpty else { return }
+        clipboard.write(snapshot)
+        drafts.save(snapshot)
+        dictationLog.notice("migawka na .inactive: \(snapshot.count) znakow")
+    }
+
     /// **Synchroniczny** prolog finalizacji: zatrzymuje mikrofon, bierze zasób
     /// tła i wrzuca migawkę tekstu do schowka.
     ///
@@ -163,7 +211,11 @@ final class DictationCoordinator {
     ///
     /// Idempotentny: powtórne wywołanie w stanie `.finalizing` nic nie robi.
     func beginFinalization() {
-        guard state == .recording else { return }
+        guard state == .recording else {
+            dictationLog.notice("prolog: pomijam, stan = \(String(describing: self.state))")
+            return
+        }
+        dictationLog.notice("prolog: start")
         state = .finalizing
 
         // Zasób tła MUSI zostać wzięty tutaj — po powrocie z tej metody proces
@@ -191,6 +243,7 @@ final class DictationCoordinator {
             drafts.save(snapshot)
         }
         pendingSnapshot = snapshot
+        dictationLog.notice("prolog: migawka \(snapshot.count) znakow, zasob tla wziety")
 
         pendingDuration = startedAt.map { now().timeIntervalSince($0) } ?? 0
         startedAt = nil
@@ -206,10 +259,13 @@ final class DictationCoordinator {
         let snapshot = pendingSnapshot
         let duration = pendingDuration
 
+        dictationLog.notice("stop: wchodze w finish()")
         let text: String
         do {
             text = try await transcriber.finish()
+            dictationLog.notice("stop: finish() zwrocil \(text.count) znakow")
         } catch {
+            dictationLog.error("stop: finish() rzucil \(error.localizedDescription)")
             await transcriber.cancel()
             audioPump = nil
             background.end()
@@ -230,6 +286,7 @@ final class DictationCoordinator {
         }
 
         // Kolejność jest częścią kontraktu: schowek przed trwałym zapisem.
+        dictationLog.notice("stop: zapisuje do schowka \(trimmed.count) znakow")
         clipboard.write(trimmed)
         records.save(text: trimmed, audioDuration: duration)
         drafts.clear()

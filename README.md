@@ -99,10 +99,12 @@ Faza 0 na iPhonie 15 zamknęła największe ryzyka projektu:
   budżecie 25 s, więc ryzyko „nie zdążymy domknąć po swipe oucie" znika.
 - **Model waży 483 MB**, nie ~600 MB jak zakładał spec.
 
-- **Zapis do schowka z tła działa** (iOS 26.5.2) — po swipe'cie w schowku ląduje
-  pełny wynik `finish()`, nie sama migawka. Dwufazowy zapis zostaje mimo to:
-  Apple tego nie gwarantuje kontraktem, a migawka nadal ratuje wygaśnięcie
-  zasobu tła i presję pamięci.
+- **Zapis do schowka z tła NIE działa** (iOS 26.5.2) — system odrzuca go przez
+  `PBErrorDomain Code=11`, i to mimo ważnego zasobu tła. Dlatego migawka leci
+  przy `scenePhase == .inactive`, w ostatniej chwili, w której iOS na to
+  pozwala. Skutek: po swipe oucie w schowku jest tekst **z momentu wyjścia**,
+  a nie pełny wynik finalizacji; pełny jest po powrocie pod „Kopiuj tekst"
+  i w historii.
 
 Została jedna niewiadoma:
 

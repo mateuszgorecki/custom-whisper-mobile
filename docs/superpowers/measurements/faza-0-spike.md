@@ -104,23 +104,50 @@ sklejania.
 2. `AppConstants.streamingChunkSeconds` = **11.0**
 3. Zapowiedź w `DictationView`: „po **kilkunastu** sekundach mówienia"
 
-## Test schowka w tle: Z-TLA-OK
+## Test schowka w tle: ZAPIS Z TŁA NIE DZIAŁA
 
-Procedura: schowek ustawiony na `PRZED-TLEM`, swipe out, 3 s pauzy wewnątrz
-`beginBackgroundTask`, zapis `Z-TLA-OK`, powrót i odczyt.
+> **Sprostowanie.** Pierwotnie zapisano tu wynik `Z-TLA-OK` i wniosek, że zapis
+> z tła działa. **Wniosek był błędny, a test wadliwy.** Spike odczytywał schowek
+> z tego samego procesu, który go zapisał, a `UIPasteboard` zwraca wtedy
+> lokalną kopię również wtedy, gdy zapis do serwera schowka został odrzucony.
+> Test wyglądał na zielony, nie sprawdzając tego, co miał sprawdzać.
 
-**Wynik: `Z-TLA-OK`.** Zbackgroundowana apka na iOS 26.5.2 **może** pisać do
-`UIPasteboard`. Czyli po swipe'cie użytkownik dostaje pełny wynik `finish()`,
-a nie tylko migawkę sprzed finalizacji — główna ścieżka apki („swipe = stop =
-kopiuj") działa w całości.
+Rozstrzygnął dopiero pomiar na działającej apce: dyktowanie, swipe out, próba
+wklejenia **w innej aplikacji** (Notatki). Log z urządzenia:
 
-**Dwufazowy zapis w `DictationCoordinator.stop()` mimo to zostaje.** Nie jest
-już jedyną obroną, ale nadal jest tania i nadal ratuje dwa przypadki, których
-ten test nie pokrywa: zawieszenie procesu przed końcem `finish()` (gdy zasób tła
-wygaśnie) oraz presję pamięci, gdzie chodzi o zapisanie czegokolwiek **zanim**
-uruchomimy inferencję zwiększającą zużycie pamięci. Apple i tak tego nie
-gwarantuje kontraktem — wynik jest obserwacją z jednej wersji iOS, nie
-obietnicą.
+```
+[DICTATION] scenePhase: background
+[DICTATION] prolog: start
+[DICTATION] zasob tla: przyznany
+[DICTATION] prolog: migawka 528 znakow, zasob tla wziety
+[DICTATION] stop: finish() zwrocil 551 znakow
+[DICTATION] stop: zapisuje do schowka 551 znakow
+Could not save pasteboard named com.apple.UIKit.pboard.general.
+Error Domain=PBErrorDomain Code=11
+```
+
+Cała ścieżka wykonuje się poprawnie — zasób tła przyznany, `finish()` zwraca
+tekst, kod woła zapis — a system i tak go odrzuca. **Posiadanie zasobu tła nie
+uprawnia do pisania do schowka.** To dwa różne mechanizmy: `beginBackgroundTask`
+kupuje czas procesora, nie prawa do schowka.
+
+### Wniosek projektowy
+
+`scenePhase == .background` to **za późno** na jakikolwiek zapis do schowka.
+Ostatnim momentem jest `.inactive`. Stąd `DictationCoordinator.snapshotToClipboard()`
+wołane przy `.inactive`: kopiuje bieżący tekst i **nie** przerywa nagrywania.
+
+Konsekwencje, przyjęte świadomie:
+
+- Po swipe oucie w schowku ląduje tekst **z chwili wyjścia z apki**, a nie pełny
+  wynik `finish()`. Przy oknie 11 s może brakować ostatnich kilkunastu sekund
+  mówienia.
+- `.inactive` przychodzi też przy Centrum sterowania i banerze powiadomienia,
+  więc schowek bywa nadpisywany bez wychodzenia z apki.
+- Pełny tekst jest zawsze dostępny po powrocie — przyciskiem „Kopiuj tekst"
+  i w historii.
+
+## Czego ten pomiar NIE rozstrzygnął
 
 ## Czego ten pomiar NIE rozstrzygnął
 
