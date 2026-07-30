@@ -1,0 +1,69 @@
+name: CustomWhisperMobile
+options:
+  bundleIdPrefix: com.customwhisper.mobile
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    DEVELOPMENT_TEAM: AN86S7QN5M
+    CODE_SIGN_STYLE: Automatic
+
+packages:
+  FluidAudio:
+    url: https://github.com/FluidInference/FluidAudio.git
+    exactVersion: "0.7.9"
+
+targets:
+  CustomWhisperMobile:
+    type: application
+    platform: iOS
+    sources:
+      - path: CustomWhisperMobile
+        excludes:
+          - Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.customwhisper.mobile.CustomWhisperMobile
+        PRODUCT_NAME: CustomWhisperMobile
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.9"
+        IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+        GENERATE_INFOPLIST_FILE: false
+        INFOPLIST_FILE: CustomWhisperMobile/Info.plist
+        TARGETED_DEVICE_FAMILY: "1"
+    dependencies:
+      - package: FluidAudio
+        product: FluidAudio
+
+  CustomWhisperMobileTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: CustomWhisperMobileTests
+    dependencies:
+      - target: CustomWhisperMobile
+    settings:
+      base:
+        SWIFT_VERSION: "5.9"
+        IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+        GENERATE_INFOPLIST_FILE: true
+        PRODUCT_BUNDLE_IDENTIFIER: com.customwhisper.mobile.CustomWhisperMobileTests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/CustomWhisperMobile.app/CustomWhisperMobile"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
+schemes:
+  CustomWhisperMobile:
+    build:
+      targets:
+        CustomWhisperMobile: all
+        CustomWhisperMobileTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - CustomWhisperMobileTests
