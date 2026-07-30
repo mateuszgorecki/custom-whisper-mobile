@@ -1,0 +1,236 @@
+import AVFoundation
+import Foundation
+import Observation
+
+/// Jedyny właściciel stanu dyktowania. Skleja mikrofon, silnik ASR, schowek i
+/// magazyny — sam nie wie nic o AVFoundation ani o FluidAudio.
+@Observable
+@MainActor
+final class DictationCoordinator {
+
+    private(set) var state: DictationState = .modelUnavailable(needsDownload: true)
+    private(set) var confirmedText = ""
+    private(set) var volatileText = ""
+    private(set) var level: Float = 0
+
+    /// Podgląd, nie źródło prawdy: FluidAudio nadpisuje hipotezę kolejnym
+    /// oknem, więc ten tekst może gubić fragmenty. Wynikiem jest `finish()`.
+    var displayText: String { Self.joined(confirmedText, volatileText) }
+
+    private let tap: AudioTapping
+    private let transcriber: Transcribing
+    private let clipboard: ClipboardWriting
+    private let drafts: DraftStoring
+    private let records: RecordStoring
+    private let background: BackgroundActivityGranting
+    private let now: () -> Date
+
+    private var updatePump: Task<Void, Never>?
+    private var audioPump: Task<Void, Never>?
+    private var audioContinuation: AsyncStream<AVAudioPCMBuffer>.Continuation?
+    private var startedAt: Date?
+
+    init(
+        tap: AudioTapping,
+        transcriber: Transcribing,
+        clipboard: ClipboardWriting,
+        drafts: DraftStoring,
+        records: RecordStoring,
+        background: BackgroundActivityGranting,
+        now: @escaping () -> Date = Date.init
+    ) {
+        self.tap = tap
+        self.transcriber = transcriber
+        self.clipboard = clipboard
+        self.drafts = drafts
+        self.records = records
+        self.background = background
+        self.now = now
+    }
+
+    // MARK: - Gotowość modelu
+
+    /// Przepuszcza każdy stan poza trwającym dyktowaniem — **także `.error`**.
+    /// Gdyby przepuszczała tylko `.modelUnavailable`, jedna przelotna awaria
+    /// mikrofonu zamykałaby apkę w `.error` do restartu: `toggle()` w tym stanie
+    /// nic nie robi, a nic innego z niego nie wyprowadza.
+    func markModelReady() {
+        switch state {
+        case .recording, .finalizing: return
+        default: state = .idle
+        }
+    }
+
+    /// Postęp pobierania albo wczytywania modelu. Bez tego `.preparingModel`
+    /// nigdy nie występuje, a użytkownik patrzy na przycisk „Pobierz model"
+    /// przez całe 600 MB i stuka w niego kolejne razy.
+    func markPreparing(progress: Double) {
+        switch state {
+        case .recording, .finalizing: return
+        default: state = .preparingModel(min(max(progress, 0), 1))
+        }
+    }
+
+    func markModelUnavailable(needsDownload: Bool) {
+        switch state {
+        case .recording, .finalizing: return
+        default: state = .modelUnavailable(needsDownload: needsDownload)
+        }
+    }
+
+    // MARK: - Cykl dyktowania
+
+    func start() async {
+        guard state == .idle else { return }
+
+        confirmedText = ""
+        volatileText = ""
+        level = 0
+
+        do {
+            try await transcriber.start()
+        } catch {
+            state = .error(error.localizedDescription)
+            return
+        }
+
+        // Jeden uporządkowany kanał audio. Osobny `Task` na każdy bufor nie
+        // gwarantuje kolejności dotarcia do aktora ASR, a przemieszane audio
+        // wygląda potem jak zła jakość modelu.
+        //
+        // `.unbounded` jest wyborem, nie przeoczeniem: gubienie buforów psuje
+        // transkrypcję w sposób niewidoczny. Ceną jest rosnąca kolejka, gdy
+        // silnik nie wyrabia w czasie rzeczywistym — dokładnie to mierzy
+        // bramka z fazy 0, i dlatego jej werdykt jest wiążący.
+        let (buffers, continuation) = AsyncStream<AVAudioPCMBuffer>.makeStream(
+            bufferingPolicy: .unbounded
+        )
+        audioContinuation = continuation
+        let engine = transcriber
+        audioPump = Task {
+            for await buffer in buffers {
+                await engine.stream(buffer)
+            }
+        }
+
+        do {
+            try tap.start(
+                onBuffer: { buffer in continuation.yield(buffer) },
+                onLevel: { [weak self] value in
+                    Task { @MainActor in self?.level = value }
+                }
+            )
+        } catch {
+            continuation.finish()
+            audioContinuation = nil
+            audioPump?.cancel()
+            audioPump = nil
+            // Silnik już wstartował: bez anulowania zostaje w pamięci razem
+            // z wczytanym modelem, a kolejny start tworzy drugi.
+            await transcriber.cancel()
+            state = .error(error.localizedDescription)
+            return
+        }
+
+        startedAt = now()
+        state = .recording
+        pumpUpdates()
+    }
+
+    func stop() async {
+        guard state == .recording else { return }
+        state = .finalizing
+
+        // Finalizacja musi przeżyć swipe out — bez zasobu tła iOS zawiesza
+        // proces w środku `finish()`.
+        background.begin("finalizacja dyktowania")
+
+        tap.stop()
+        // Tap nie zeruje poziomu przy zatrzymaniu — wskaźnik zostałby zawieszony
+        // na ostatniej wartości.
+        level = 0
+        audioContinuation?.finish()
+        audioContinuation = nil
+        updatePump?.cancel()
+        updatePump = nil
+
+        // Migawka, PÓKI jesteśmy na pierwszym planie: dostęp do schowka z tła
+        // nie jest gwarantowany, a po swipe oucie użytkownik już celuje we
+        // Wklej. Pełny wynik nadpisze ją za chwilę.
+        let snapshot = displayText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !snapshot.isEmpty {
+            clipboard.write(snapshot)
+            drafts.save(snapshot)
+        }
+
+        let duration = startedAt.map { now().timeIntervalSince($0) } ?? 0
+        startedAt = nil
+
+        let text: String
+        do {
+            text = try await transcriber.finish()
+        } catch {
+            await transcriber.cancel()
+            audioPump = nil
+            background.end()
+            // Szkic zostaje: to jedyny ślad po tym dyktowaniu.
+            state = .error(error.localizedDescription)
+            return
+        }
+        audioPump = nil
+
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Pusty wynik nie nadpisuje schowka i nie zaśmieca historii.
+        guard !trimmed.isEmpty else {
+            if snapshot.isEmpty { drafts.clear() }
+            background.end()
+            state = .idle
+            return
+        }
+
+        // Kolejność jest częścią kontraktu: schowek przed trwałym zapisem.
+        clipboard.write(trimmed)
+        records.save(text: trimmed, audioDuration: duration)
+        drafts.clear()
+
+        confirmedText = trimmed
+        volatileText = ""
+        background.end()
+        state = .idle
+    }
+
+    // MARK: - Prywatne
+
+    private func pumpUpdates() {
+        updatePump = Task { [weak self] in
+            guard let self else { return }
+            for await update in await self.transcriber.updates {
+                if Task.isCancelled { return }
+                self.apply(update)
+            }
+        }
+    }
+
+    private func apply(_ update: TranscriptUpdate) {
+        let fragment = update.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !fragment.isEmpty else { return }
+
+        if update.isConfirmed {
+            // FluidAudio wysyła tekst TYLKO bieżącego okna i sam skleja
+            // fragmenty spacją. Bez tego samego po naszej stronie wyrazy z
+            // granicy okien zlepiają się w jedno słowo.
+            confirmedText = Self.joined(confirmedText, fragment)
+            volatileText = ""
+            drafts.save(confirmedText)
+        } else {
+            volatileText = fragment
+        }
+    }
+
+    private static func joined(_ head: String, _ tail: String) -> String {
+        guard !head.isEmpty else { return tail }
+        guard !tail.isEmpty else { return head }
+        return head + " " + tail
+    }
+}
