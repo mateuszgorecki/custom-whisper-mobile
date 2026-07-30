@@ -186,3 +186,134 @@ struct DictationCoordinatorStartStopTests {
         #expect(rig.background.endCount == 1)
     }
 }
+
+@MainActor
+@Suite("DictationCoordinator — strumień tekstu")
+struct DictationCoordinatorStreamTests {
+
+    /// Odczekaj, aż pompa update'ów przetworzy wypchnięte zdarzenia.
+    private func settle() async throws {
+        try await Task.sleep(for: .milliseconds(80))
+    }
+
+    @Test("update volatile podmienia bufor tymczasowy")
+    func volatileReplaces() async throws {
+        let rig = DictationCoordinatorStartStopTests.makeRig()
+        rig.coordinator.markModelReady()
+        await rig.coordinator.start()
+
+        rig.asr.emit("dzień", confirmed: false)
+        try await settle()
+        #expect(rig.coordinator.volatileText == "dzień")
+
+        rig.asr.emit("dzień dobry", confirmed: false)
+        try await settle()
+        #expect(rig.coordinator.volatileText == "dzień dobry")
+        #expect(rig.coordinator.confirmedText == "")
+    }
+
+    @Test("update confirmed dokleja i czyści bufor tymczasowy")
+    func confirmedAppendsAndClearsVolatile() async throws {
+        let rig = DictationCoordinatorStartStopTests.makeRig()
+        rig.coordinator.markModelReady()
+        await rig.coordinator.start()
+
+        rig.asr.emit("dzień dob", confirmed: false)
+        try await settle()
+        rig.asr.emit("Dzień dobry. ", confirmed: true)
+        try await settle()
+
+        // Fragment jest obcinany z białych znaków — sklejaniem zajmuje się
+        // koordynator, nie przypadkowe spacje z silnika.
+        #expect(rig.coordinator.confirmedText == "Dzień dobry.")
+        #expect(rig.coordinator.volatileText == "")
+    }
+
+    @Test("kolejne fragmenty rozdziela spacja, nie zlepiają się w jedno słowo")
+    func confirmedFragmentsAreSeparated() async throws {
+        let rig = DictationCoordinatorStartStopTests.makeRig()
+        rig.coordinator.markModelReady()
+        await rig.coordinator.start()
+
+        // Tak wyglądają dwa kolejne okna FluidAudio: każde niesie tekst tylko
+        // swojego okna, bez wiodącej spacji.
+        rig.asr.emit("mówię do telefonu", confirmed: true)
+        try await settle()
+        rig.asr.emit("i widzę tekst", confirmed: true)
+        try await settle()
+
+        #expect(rig.coordinator.confirmedText == "mówię do telefonu i widzę tekst")
+    }
+
+    @Test("kolejne confirmed narastają")
+    func confirmedAccumulates() async throws {
+        let rig = DictationCoordinatorStartStopTests.makeRig()
+        rig.coordinator.markModelReady()
+        await rig.coordinator.start()
+
+        rig.asr.emit("Pierwsze zdanie. ", confirmed: true)
+        try await settle()
+        rig.asr.emit("Drugie zdanie.", confirmed: true)
+        try await settle()
+
+        #expect(rig.coordinator.confirmedText == "Pierwsze zdanie. Drugie zdanie.")
+    }
+
+    @Test("displayText skleja potwierdzone i tymczasowe")
+    func displayTextJoins() async throws {
+        let rig = DictationCoordinatorStartStopTests.makeRig()
+        rig.coordinator.markModelReady()
+        await rig.coordinator.start()
+
+        rig.asr.emit("Potwierdzone. ", confirmed: true)
+        try await settle()
+        rig.asr.emit("tymczasowe", confirmed: false)
+        try await settle()
+
+        #expect(rig.coordinator.displayText == "Potwierdzone. tymczasowe")
+    }
+
+    @Test("każdy potwierdzony fragment zrzuca szkic")
+    func confirmedSavesDraft() async throws {
+        let rig = DictationCoordinatorStartStopTests.makeRig()
+        rig.coordinator.markModelReady()
+        await rig.coordinator.start()
+
+        rig.asr.emit("Pierwsze. ", confirmed: true)
+        try await settle()
+        #expect(rig.drafts.stored == "Pierwsze.")
+
+        rig.asr.emit("Drugie.", confirmed: true)
+        try await settle()
+        #expect(rig.drafts.stored == "Pierwsze. Drugie.")
+    }
+
+    @Test("update tymczasowy NIE zrzuca szkicu")
+    func volatileDoesNotSaveDraft() async throws {
+        let rig = DictationCoordinatorStartStopTests.makeRig()
+        rig.coordinator.markModelReady()
+        await rig.coordinator.start()
+
+        rig.asr.emit("niepewne", confirmed: false)
+        try await settle()
+
+        #expect(rig.drafts.stored == nil)
+    }
+
+    @Test("nowy start czyści tekst z poprzedniego dyktowania")
+    func startResetsText() async throws {
+        let rig = DictationCoordinatorStartStopTests.makeRig()
+        rig.coordinator.markModelReady()
+        rig.asr.finalText = "stare"
+
+        await rig.coordinator.start()
+        rig.asr.emit("stare. ", confirmed: true)
+        try await settle()
+        await rig.coordinator.stop()
+
+        await rig.coordinator.start()
+
+        #expect(rig.coordinator.confirmedText == "")
+        #expect(rig.coordinator.volatileText == "")
+    }
+}
