@@ -78,6 +78,15 @@ final class DictationCoordinator {
         }
     }
 
+    /// Błąd spoza cyklu dyktowania (np. pobieranie modelu). Nie przerywa
+    /// trwającego nagrania.
+    func markError(_ message: String) {
+        switch state {
+        case .recording, .finalizing: return
+        default: state = .error(message)
+        }
+    }
+
     // MARK: - Cykl dyktowania
 
     func start() async {
