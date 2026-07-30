@@ -75,8 +75,41 @@ weryfikacja tego API to osobna decyzja, nie efekt uboczny bumpa zależności.
 
 Konfiguracja `.streaming` daje dwupoziomowy wynik jak Apple Speech API:
 
-- `volatileTranscript` — hipoteza co ~1 s
-- `confirmedTranscript` — potwierdzony tekst co ~11 s
+- `volatileTranscript` — hipoteza, aktualizowana przy każdym oknie
+- `confirmedTranscript` — tekst promowany, gdy pewność ≥ 0,80 i jest ≥ 10 s kontekstu
+
+**Korekta po walidacji (czytane ze źródeł 0.7.9, nie z README):** update'y **nie**
+przychodzą co ~1 s. `StreamingAsrConfig.hypothesisChunkSeconds` (1,0 s w
+`.streaming`) jest w 0.7.9 **martwym polem** — `hypothesisChunkSamples` nie jest
+używane w żadnej ścieżce przetwarzania. `appendSamplesAndProcess` odpala okno
+dopiero, gdy uzbiera się `chunkSeconds + rightContextSeconds`, czyli w
+`.streaming` **11 + 2 = 13 s audio**. Konsekwencje:
+
+- pierwszy tekst na ekranie po ~13 s mówienia plus czas inferencji,
+- dyktowanie krótsze niż ~13 s **nie pokaże na ekranie ani jednego słowa** —
+  cały tekst przychodzi dopiero z `finish()`,
+- `update.text` to tekst **tylko bieżącego okna** (`interim.text`), nie
+  narastający transkrypt, więc koordynator dokleja fragmenty i musi wstawiać
+  spację — FluidAudio łączy wewnętrznie przez `components.joined(separator: " ")`,
+- kolejne okna „niepotwierdzone" **nadpisują** hipotezę, więc podglądowy tekst
+  może gubić całe fragmenty. Źródłem prawdy jest wyłącznie `finish()`, który
+  składa wynik z `accumulatedTokens`.
+
+Wniosek dla UX: `chunkSeconds` jest pokrętłem, nie stałą. Faza 0 mierzy trzy
+warianty (11 s domyślne, 5 s, 3 s), a **decyzja jest z góry: bierzemy najniższą
+wartość, która przechodzi bramki** — drabinka 3 → 5 → 11, pierwszy stopień
+mieszczący się w limicie opóźnienia (< 5 s ponad czas rzeczywisty na 60 s
+audio), pamięci (< 1500 MB) i jakości (≤ ~1 błąd na 5 słów) wygrywa. Przy 3 s
+pierwszy tekst pojawia się po ~5 s mówienia.
+
+Cena krótkiego okna jest w mocy obliczeniowej, nie w pamięci: każde okno
+przelicza lewy kontekst + okno + prawy kontekst, więc przy 3 s to 7 s audio na
+każde 3 s postępu (~2,3× czasu rzeczywistego) wobec 15 s na 11 s postępu
+(~1,4×). Dlatego bramka opóźnienia jest wiążąca — i dlatego faza 0 mierzy
+wszystkie trzy stopnie, zamiast przyjmować najniższy na wiarę.
+
+Ekran nie może wyglądać na zawieszony w czasie pierwszego okna — poziom wejścia
+i „Słucham…" muszą żyć od pierwszej sekundy.
 
 API:
 
@@ -227,9 +260,23 @@ Back Tap ×2 → Shortcuts → StartDictationIntent (openAppWhenRun = true)
 apka jest realnie na pierwszym planie, a mikrofon w tle nie ruszy. Intent
 stawia flagę, nagrywanie rusza na `scenePhase → .active`.
 
-`AppShortcutsProvider` rejestruje skrót automatycznie, więc pozycja „Dyktuj"
-pojawia się na liście Back Tapa bez ręcznego budowania czegokolwiek w
-Shortcuts.
+`AppShortcutsProvider` rejestruje skrót w Siri i Spotlight automatycznie.
+
+**Korekta po walidacji:** to, że pozycja „Dyktuj" pojawi się **na liście Back
+Tapa**, jest założeniem niepotwierdzonym w dokumentacji. Apple opisuje sekcję
+Skróty w Back Tapie jako zależną od tego, „co jest dostępne w aplikacji Skróty",
+a App Shortcuts z `AppShortcutsProvider` nie trafiają do „Moich skrótów".
+**Decyzja:** Back Tap stawia się skrótem zbudowanym w apce Skróty —
+jednoczynnościowym, z akcją „Dyktuj" — i ten skrót przypisuje się do
+dwukrotnego stuknięcia. `AppShortcutsProvider` zostaje w projekcie, bo daje
+„Hej Siri, dyktuj" i wynik w Spotlighcie bez żadnej konfiguracji, ale nie jest
+drogą do Back Tapa i plan tak go opisuje.
+
+**Back Tap gdy apka jest już na pierwszym planie** nie generuje przejścia
+`scenePhase → .active`. Sama flaga konsumowana przy aktywacji jest wtedy
+podwójnie zła: nic nie dzieje się teraz, a przy najbliższym powrocie do apki
+rusza nagrywanie, którego nikt nie zamawiał. Intent musi więc działać
+natychmiast, gdy apka żyje, a flaga potrzebuje krótkiego terminu ważności.
 
 ### Nagrywanie
 
@@ -250,16 +297,40 @@ Przycisk i swipe out wykonują ten sam kod. Kolejność jest częścią kontrakt
 1. state = .finalizing
 2. beginBackgroundTask()        // przeżyć swipe out
 3. microphoneTap.stop()
-4. let text = try await transcriber.finish()
-5. clipboard.write(text)        // ← NAJPIERW schowek
-6. modelContext.insert(record)  //   potem trwały zapis
-7. draftStore.clear()
-8. endBackgroundTask()
-9. state = .idle
+4. clipboard.write(displayText) // ← MIGAWKA, póki jesteśmy na pierwszym planie
+5. draftStore.save(displayText)
+6. let text = try await transcriber.finish()
+7. clipboard.write(text)        // nadpisanie pełnym wynikiem
+8. recordStore.save(text)       //   potem trwały zapis
+9. draftStore.clear()
+10. endBackgroundTask()
+11. state = .idle
 ```
 
 Schowek przed zapisem, bo przy swipe'cie użytkownik już wraca do docelowej
 apki. SwiftData może zapisać się po fakcie.
+
+**Korekta po walidacji — dwufazowy zapis do schowka.** Dostęp do
+`UIPasteboard` z tła jest przez iOS ograniczany; dla czytania jest to
+udokumentowane od iOS 9, a doniesienia o zapisie z `applicationDidEnterBackground`
+mówią o zachowaniu niestabilnym. Cała główna ścieżka apki („swipe = stop =
+kopiuj") wisi więc na czymś, czego Apple nie gwarantuje. Dlatego schowek
+dostaje **migawkę bieżącego tekstu, zanim apka zejdzie z pierwszego planu**
+(krok 4), a pełny wynik nadpisuje ją najlepszym staraniem (krok 7). W
+najgorszym razie użytkownik wkleja tekst bez ostatniego okna, a nie pusty
+schowek. Kolejność ta ratuje też przypadek presji pamięci: najpierw zapisujemy
+to, co mamy, dopiero potem uruchamiamy inferencję, która pamięć **zwiększa**.
+
+Bez `beginBackgroundTask` iOS może zawiesić proces w środku `finish()`. Zasób
+tła jest wstrzykiwany protokołem, żeby kolejność kroków dała się przetestować
+bez UIKit.
+
+Uwaga na fałszywy dowód w tej sprawie: to, że skopiowany na Macu tekst wkleja
+się na iPhonie, **nie** świadczy o tym, że apka w tle może pisać do schowka. To
+Uniwersalny schowek (Handoff) — zapis robi apka na Macu **na pierwszym planie**,
+a iOS tylko odbiera zawartość przez Continuity. Pytanie „czy zbackgroundowana
+apka iOS może zapisać do `UIPasteboard`" pozostaje otwarte i rozstrzyga je
+pomiar na urządzeniu w fazie 0.
 
 ## Obsługa błędów
 
@@ -442,6 +513,47 @@ urządzeniu.
    studyjne, nie mówienie w biegu. Może się okazać, że potrzebny jest
    WhisperKit — dlatego `Transcribing` jest protokołem od pierwszego dnia.
 
+5. **Bufory audio dostarczone poza kolejnością.** Najbardziej podstępne ryzyko
+   tej apki, bo *udaje* ryzyko nr 4. `AVAudioEngine.installTap` daje bufor
+   ważny tylko na czas wywołania bloku, a odpalanie osobnego `Task` na każdy
+   bufor nie gwarantuje kolejności dotarcia do aktora ASR. Efekt: przemieszane
+   albo śmieciowe audio, czyli transkrypcja, która brzmi jak „model nie ogarnia
+   polskiego" — i prowadzi do fałszywej decyzji o przesiadce na WhisperKit.
+   Rozbrojenie: kopia bufora w bloku tapa i **jeden** uporządkowany kanał
+   (`AsyncStream` z jednym konsumentem) między mikrofonem a silnikiem.
+
+6. **Zapis do schowka po zejściu z pierwszego planu.** Patrz kontrakt stopu —
+   rozbrojone dwufazowym zapisem i zmierzone na urządzeniu w fazie 0.
+
+7. **Pobranie 600 MB przez komórkę.** FluidAudio używa
+   `URLSessionConfiguration.default`, w której `allowsCellularAccess` i
+   `allowsExpensiveNetworkAccess` są włączone. „Domyślnie tylko Wi-Fi" nie
+   zadzieje się samo — wymaga bramki `NWPathMonitor` **przed** wywołaniem
+   pobrania. Do tego `DownloadUtils.loadModels` przy pierwszym nieudanym
+   wczytaniu **kasuje katalog modelu i pobiera go ponownie**, więc awaria
+   wczytania może po cichu kosztować drugie 600 MB.
+
+## Walidacja inwersją — co się zmieniło w tym dokumencie
+
+Data: 2026-07-30. Metoda: pytanie „jak zagwarantować, że ta apka zawiedzie?",
+a potem sprawdzenie każdej odpowiedzi w źródłach zamiast w pamięci. Poprawki
+wprowadzone wyżej, wraz z podstawą:
+
+| Co spec twierdził | Jak jest | Podstawa |
+|---|---|---|
+| Hipoteza co ~1 s | Update co `chunkSeconds + rightContext` (13 s w `.streaming`); `hypothesisChunkSeconds` to martwe pole | `StreamingAsrManager.swift:224–360, 507–514` w v0.7.9 |
+| `update.text` narasta | To tekst tylko bieżącego okna; łączenie ze spacją po naszej stronie | `StreamingAsrManager.swift:327–360, 382–392` |
+| Back Tap pokaże „Dyktuj" sam | Niepotwierdzone; lista zależy od zawartości apki Skróty | Apple Support: Back Tap / Run shortcuts |
+| Schowek po swipe'cie zadziała | Dostęp do schowka z tła ograniczany; potrzebna migawka przed zejściem z pierwszego planu | Apple Developer Forums (wątki o `UIPasteboard` w tle) |
+| Pobieranie „domyślnie Wi-Fi" | `URLSessionConfiguration.default` pozwala na komórkę; bramka po naszej stronie | `ModelRegistry.swift:88–97`, `DownloadUtils.swift:11` |
+| — (brak w specu) | Bufor z tapa trzeba kopiować i podawać w kolejności | Apple Developer Forums o `installTap`; brak gwarancji kolejności `Task` |
+| — (brak w specu) | Model w Application Support wchodzi do backupu iCloud (600 MB) → `isExcludedFromBackupKey` | `AsrModels.defaultCacheDirectory` |
+
+Świadome odstępstwa od pierwotnego designu, przyjęte po walidacji: licznik
+`elapsed` wypada z MVP (poziom wejścia i status wystarczają jako oznaka życia,
+a drugi animowany element konkuruje z tekstem na żywo), a `displayText` jest
+odtąd opisany jako podgląd, nie źródło prawdy.
+
 ## Źródła
 
 - [App Extension Programming Guide: Custom Keyboard](https://developer.apple.com/library/archive/documentation/General/Conceptual/ExtensibilityPG/CustomKeyboard.html)
@@ -453,3 +565,10 @@ urządzeniu.
 - [iOS Speech Recognition in 2026 — Forasoft](https://www.forasoft.com/blog/article/speech-recognition-with-neural-networks-on-ios-1621)
 - [Adapting to iOS 26.4 — Wispr Flow](https://docs.wisprflow.ai/articles/6269634092-adapting-to-ios-26-4)
 - [WhisperBoard — architektura klawiatury z WhisperKit](https://github.com/fmachta/WhisperBoard)
+- [FluidAudio v0.7.9 — `StreamingAsrManager.swift`](https://github.com/FluidInference/FluidAudio/blob/v0.7.9/Sources/FluidAudio/ASR/Streaming/StreamingAsrManager.swift)
+- [FluidAudio v0.7.9 — `AsrModels.swift`](https://github.com/FluidInference/FluidAudio/blob/v0.7.9/Sources/FluidAudio/ASR/AsrModels.swift)
+- [Apple Support: Tap the back of iPhone to perform actions or shortcuts](https://support.apple.com/guide/iphone/back-tap-iphaa57e7885/ios)
+- [Apple Support: Run shortcuts by tapping the back of your iPhone](https://support.apple.com/guide/shortcuts/run-shortcuts-tapping-iphone-apd897693606/ios)
+- [Apple Developer Forums: Writing tapped buffers to disk asynchronously](https://developer.apple.com/forums/thread/724354)
+- [Apple Developer Forums: UIPasteboard w tle / w rozszerzeniach](https://developer.apple.com/forums/thread/13760)
+- [`beginBackgroundTask(expirationHandler:)`](https://developer.apple.com/documentation/uikit/uiapplication/beginbackgroundtask(expirationhandler:))
