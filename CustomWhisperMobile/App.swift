@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import UIKit
 
 @main
 struct CustomWhisperMobileApp: App {
@@ -9,6 +10,8 @@ struct CustomWhisperMobileApp: App {
 
     @State private var modelStore: ModelStore
     @State private var coordinator: DictationCoordinator
+
+    @State private var sessionObserver: AudioSessionObserver?
 
     @Environment(\.scenePhase) private var scenePhase
 
@@ -50,6 +53,19 @@ struct CustomWhisperMobileApp: App {
             )) { _ in
                 handleActivation()
             }
+            .onReceive(NotificationCenter.default.publisher(
+                for: UIApplication.didReceiveMemoryWarningNotification
+            )) { _ in
+                Task {
+                    // Koordynator najpierw ratuje tekst (migawka do schowka
+                    // i szkicu), potem dokańcza i zjeżdża do
+                    // `.modelUnavailable` — dopiero wtedy jest co wyładować.
+                    await coordinator.handleMemoryPressure()
+                    if case .modelUnavailable = coordinator.state {
+                        modelStore.unload()
+                    }
+                }
+            }
         }
         .modelContainer(container)
         .onChange(of: scenePhase) { _, phase in
@@ -88,6 +104,18 @@ struct CustomWhisperMobileApp: App {
         // a 600 MB leci bez paska.
         modelStore.onProgress = { progress in
             coordinator.markPreparing(progress: progress)
+        }
+
+        // Obserwator przerwań instalujemy przed bramką gotowości modelu:
+        // przerwania sesji audio nie mają nic wspólnego z tym, czy model jest
+        // wczytany, a wpięcie ich za `guard` uzależniałoby obsługę połączenia
+        // przychodzącego od stanu modelu.
+        if sessionObserver == nil {
+            let observer = AudioSessionObserver {
+                await coordinator.stop()
+            }
+            observer.startObserving()
+            sessionObserver = observer
         }
 
         guard !modelStore.isReady else { return }
