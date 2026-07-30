@@ -13,6 +13,15 @@ enum DictationState: Equatable {
 
     var isRecording: Bool { self == .recording }
 
+    /// Stany, w których mikrofon jest potrzebny. Bramka pobierania modelu i
+    /// ekran błędu mają sens także bez zgody, więc ich nie blokujemy.
+    var needsMicrophone: Bool {
+        switch self {
+        case .idle, .recording, .finalizing: return true
+        case .modelUnavailable, .preparingModel, .error: return false
+        }
+    }
+
     var statusText: String {
         switch self {
         case .modelUnavailable(let needsDownload):

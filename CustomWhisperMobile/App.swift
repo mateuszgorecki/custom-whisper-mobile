@@ -45,6 +45,7 @@ struct CustomWhisperMobileApp: App {
             DictationView(
                 coordinator: coordinator,
                 modelStore: modelStore,
+                drafts: drafts,
                 onPrepareModel: { Task { await prepareModel() } }
             )
             .task { start() }

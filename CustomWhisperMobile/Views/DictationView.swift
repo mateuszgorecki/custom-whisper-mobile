@@ -1,40 +1,95 @@
+import AVFoundation
 import SwiftUI
+import UIKit
 
 struct DictationView: View {
     let coordinator: DictationCoordinator
     let modelStore: ModelStore
+    let drafts: DraftStoring
     let onPrepareModel: () -> Void
+
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var showHistory = false
     @State private var showCopied = false
+    @State private var permission = MicrophoneTap.permissionStatus()
+    @State private var recoveredDraft: String?
+    @State private var showRecovery = false
 
     var body: some View {
         NavigationStack {
-            Group {
-                switch coordinator.state {
-                case .modelUnavailable(let needsDownload):
-                    gate(needsDownload: needsDownload, progress: 0,
-                         isPreparing: false, errorMessage: nil)
-                case .preparingModel(let progress):
-                    gate(needsDownload: !modelStore.modelsExistOnDisk(),
-                         progress: progress, isPreparing: true, errorMessage: nil)
-                case .error(let message):
-                    gate(needsDownload: !modelStore.modelsExistOnDisk(),
-                         progress: 0, isPreparing: false, errorMessage: message)
-                default:
-                    dictationBody
-                }
-            }
-            .navigationTitle("Dyktowanie")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showHistory = true } label: {
-                        Image(systemName: "clock.arrow.circlepath")
+            content
+                .navigationTitle("Dyktowanie")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { showHistory = true } label: {
+                            Image(systemName: "clock.arrow.circlepath")
+                        }
                     }
                 }
+                .sheet(isPresented: $showHistory) { HistoryView() }
+                .task {
+                    if let draft = drafts.load(), !draft.isEmpty {
+                        recoveredDraft = draft
+                        showRecovery = true
+                    }
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    // Zgoda nadana w Ustawieniach ma być widoczna od razu po
+                    // powrocie, bez restartu apki.
+                    if phase == .active {
+                        permission = MicrophoneTap.permissionStatus()
+                    }
+                }
+                .alert(
+                    "Niedokończone dyktowanie",
+                    isPresented: $showRecovery,
+                    presenting: recoveredDraft
+                ) { draft in
+                    Button("Skopiuj") {
+                        UIPasteboard.general.string = draft
+                        drafts.clear()
+                        recoveredDraft = nil
+                    }
+                    Button("Odrzuć", role: .destructive) {
+                        drafts.clear()
+                        recoveredDraft = nil
+                    }
+                } message: { draft in
+                    Text("Poprzednie dyktowanie nie zostało dokończone.\n\n\(draft.prefix(160))")
+                }
+        }
+    }
+
+    /// Zgoda jest ortogonalna do stanu dyktowania, więc sprawdzamy ją **przed**
+    /// switchem. Wciśnięcie jej jako kolejnego `case` nie działa: klauzula
+    /// `where` wiąże się w Swifcie tylko z ostatnim wzorcem listy, więc
+    /// `case .idle, .recording, .finalizing where permission != .granted`
+    /// skompilowałoby się i zadziałało wyłącznie dla `.finalizing`.
+    @ViewBuilder
+    private var content: some View {
+        if permission != .granted, coordinator.state.needsMicrophone {
+            PermissionGateView(isDenied: permission == .denied) {
+                Task {
+                    _ = await MicrophoneTap.requestPermission()
+                    permission = MicrophoneTap.permissionStatus()
+                }
             }
-            .sheet(isPresented: $showHistory) { HistoryView() }
+        } else {
+            switch coordinator.state {
+            case .modelUnavailable(let needsDownload):
+                gate(needsDownload: needsDownload, progress: 0,
+                     isPreparing: false, errorMessage: nil)
+            case .preparingModel(let progress):
+                gate(needsDownload: !modelStore.modelsExistOnDisk(),
+                     progress: progress, isPreparing: true, errorMessage: nil)
+            case .error(let message):
+                gate(needsDownload: !modelStore.modelsExistOnDisk(),
+                     progress: 0, isPreparing: false, errorMessage: message)
+            default:
+                dictationBody
+            }
         }
     }
 
@@ -88,8 +143,7 @@ struct DictationView: View {
             if coordinator.displayText.isEmpty {
                 // FluidAudio oddaje tekst całymi oknami, więc pusty ekran na
                 // starcie nagrywania jest normalny — przy oknie 3 s to ~5 s.
-                // Musi wyglądać na czekanie, nie na zawieszenie, stąd jawna
-                // zapowiedź zamiast samego migającego kursora.
+                // Musi wyglądać na czekanie, nie na zawieszenie.
                 Text(coordinator.state.isRecording
                      ? "Słucham… pierwszy fragment tekstu pojawi się po kilku sekundach mówienia."
                      : "Stuknij mikrofon albo dwa razy w plecki telefonu.")
@@ -97,8 +151,6 @@ struct DictationView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
             } else {
-                // Potwierdzony tekst pełną mocą, tymczasowy przygaszony —
-                // widać, który fragment może się jeszcze zmienić.
                 (Text(coordinator.confirmedText).foregroundStyle(.primary)
                  + Text(coordinator.volatileText.isEmpty
                         ? "" : " " + coordinator.volatileText)
@@ -114,8 +166,6 @@ struct DictationView: View {
 
     private var controls: some View {
         VStack(spacing: 16) {
-            // Wskaźnik poziomu jest jedyną oznaką życia przez pierwsze
-            // kilkanaście sekund — dlatego widoczny od pierwszej chwili.
             if coordinator.state.isRecording {
                 LevelMeter(level: coordinator.level)
                     .frame(height: 6)
