@@ -200,6 +200,38 @@ final class DictationCoordinator {
         state = .idle
     }
 
+    /// Jedno wejście dla przycisku i dla Back Tapa: gdy nagrywamy — zatrzymaj,
+    /// gdy bezczynni — zacznij. Back Tap w trakcie nagrywania to najbardziej
+    /// naturalny odruch przy telefonie leżącym ekranem w dół.
+    func toggle() async {
+        switch state {
+        case .idle:      await start()
+        case .recording: await stop()
+        default:         break
+        }
+    }
+
+    /// iOS sygnalizuje presję pamięci. Trwające nagranie jest cenniejsze niż
+    /// wczytany model, więc najpierw ratujemy tekst (`stop()` robi migawkę do
+    /// schowka i szkicu, zanim ruszy inferencję), a potem oddajemy pamięć.
+    ///
+    /// Zejście do `.modelUnavailable` jest częścią odpowiedzi na ostrzeżenie:
+    /// samo dokończenie nagrania nie zwalnia ani bajtu, a `App` wyładowuje
+    /// model dopiero, gdy widzi ten stan.
+    func handleMemoryPressure() async {
+        switch state {
+        case .recording:
+            await stop()
+            if state == .idle {
+                state = .modelUnavailable(needsDownload: false)
+            }
+        case .idle:
+            state = .modelUnavailable(needsDownload: false)
+        default:
+            break
+        }
+    }
+
     // MARK: - Prywatne
 
     private func pumpUpdates() {

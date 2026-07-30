@@ -317,3 +317,195 @@ struct DictationCoordinatorStreamTests {
         #expect(rig.coordinator.volatileText == "")
     }
 }
+
+@MainActor
+@Suite("DictationCoordinator — przypadki brzegowe")
+struct DictationCoordinatorEdgeTests {
+
+    struct DummyError: Error, LocalizedError {
+        var errorDescription: String? { "silnik padł" }
+    }
+
+    @Test("pusty wynik nie nadpisuje schowka ani historii")
+    func emptyResultWritesNothing() async {
+        let rig = DictationCoordinatorStartStopTests.makeRig()
+        rig.coordinator.markModelReady()
+        rig.asr.finalText = ""
+
+        await rig.coordinator.start()
+        await rig.coordinator.stop()
+
+        #expect(rig.clipboard.written.isEmpty)
+        #expect(rig.records.saved.isEmpty)
+        #expect(rig.coordinator.state == .idle)
+    }
+
+    @Test("wynik z samych białych znaków też jest pusty")
+    func whitespaceResultWritesNothing() async {
+        let rig = DictationCoordinatorStartStopTests.makeRig()
+        rig.coordinator.markModelReady()
+        rig.asr.finalText = "   \n  "
+
+        await rig.coordinator.start()
+        await rig.coordinator.stop()
+
+        #expect(rig.clipboard.written.isEmpty)
+        #expect(rig.records.saved.isEmpty)
+    }
+
+    @Test("toggle podczas nagrywania zatrzymuje, nie restartuje")
+    func toggleWhileRecordingStops() async {
+        let rig = DictationCoordinatorStartStopTests.makeRig()
+        rig.coordinator.markModelReady()
+        rig.asr.finalText = "tekst"
+
+        await rig.coordinator.toggle()
+        #expect(rig.coordinator.state == .recording)
+
+        await rig.coordinator.toggle()
+        #expect(rig.coordinator.state == .idle)
+        #expect(rig.clipboard.written == ["tekst"])
+        #expect(rig.log.entries.filter { $0 == "tap.start" }.count == 1)
+    }
+
+    @Test("toggle bez modelu nic nie robi")
+    func toggleWithoutModelIsNoop() async {
+        let rig = DictationCoordinatorStartStopTests.makeRig()
+        await rig.coordinator.toggle()
+        #expect(rig.coordinator.state == .modelUnavailable(needsDownload: true))
+        #expect(rig.log.entries.isEmpty)
+    }
+
+    @Test("ostrzeżenie o pamięci podczas nagrywania finalizuje i zwalnia model")
+    func memoryPressureWhileRecordingFinalizes() async {
+        let rig = DictationCoordinatorStartStopTests.makeRig()
+        rig.coordinator.markModelReady()
+        rig.asr.finalText = "uratowane"
+
+        await rig.coordinator.start()
+        await rig.coordinator.handleMemoryPressure()
+
+        #expect(rig.clipboard.written.last == "uratowane")
+        // Samo dokończenie nagrania nie odpowiada na ostrzeżenie o pamięci —
+        // bez wyładowania modelu jetsam przychodzi tak samo.
+        #expect(rig.coordinator.state == .modelUnavailable(needsDownload: false))
+    }
+
+    @Test("presja pamięci najpierw ratuje tekst, potem uruchamia inferencję")
+    func memoryPressureWritesSnapshotBeforeFinish() async throws {
+        let rig = DictationCoordinatorStartStopTests.makeRig()
+        rig.coordinator.markModelReady()
+        rig.asr.finalText = "pełny wynik"
+
+        await rig.coordinator.start()
+        rig.asr.emit("kawałek tekstu", confirmed: true)
+        try await Task.sleep(for: .milliseconds(80))
+        await rig.coordinator.handleMemoryPressure()
+
+        let entries = rig.log.entries
+        let firstClipboard = entries.firstIndex(of: "clipboard.write")
+        let finish = entries.firstIndex(of: "asr.finish")
+
+        #expect(firstClipboard != nil)
+        #expect(finish != nil)
+        #expect(firstClipboard! < finish!)
+        #expect(rig.clipboard.written.first == "kawałek tekstu")
+        #expect(rig.clipboard.written.last == "pełny wynik")
+    }
+
+    @Test("markModelReady wyprowadza ze stanu błędu")
+    func errorClearedByMarkModelReady() async {
+        let rig = DictationCoordinatorStartStopTests.makeRig()
+        rig.coordinator.markModelReady()
+        rig.asr.finishError = DummyError()
+
+        await rig.coordinator.start()
+        await rig.coordinator.stop()
+        #expect(rig.coordinator.state == .error("silnik padł"))
+
+        rig.coordinator.markModelReady()
+        #expect(rig.coordinator.state == .idle)
+
+        // I po odzyskaniu da się znowu nagrywać — inaczej błąd byłby ślepą uliczką.
+        rig.asr.finishError = nil
+        rig.asr.finalText = "znowu działa"
+        await rig.coordinator.toggle()
+        #expect(rig.coordinator.state == .recording)
+    }
+
+    @Test("ostrzeżenie o pamięci w bezczynności wyładowuje model bez pobierania")
+    func memoryPressureWhileIdleUnloadsModel() async {
+        let rig = DictationCoordinatorStartStopTests.makeRig()
+        rig.coordinator.markModelReady()
+
+        await rig.coordinator.handleMemoryPressure()
+
+        #expect(rig.coordinator.state == .modelUnavailable(needsDownload: false))
+    }
+
+    @Test("błąd startu mikrofonu anuluje wystartowany silnik")
+    func transcriberStartFailure() async {
+        let log = CallLog()
+        let tap = FakeTap(log: log)
+        tap.startError = DummyError()
+        let asr = FakeTranscriber(log: log)
+        let coordinator = DictationCoordinator(
+            tap: tap, transcriber: asr, clipboard: FakeClipboard(log: log),
+            drafts: FakeDraftStore(log: log), records: FakeRecordStore(log: log),
+            background: FakeBackgroundActivity(log: log)
+        )
+        coordinator.markModelReady()
+
+        await coordinator.start()
+
+        #expect(coordinator.state == .error("silnik padł"))
+        #expect(!tap.isRunning)
+        // Silnik zdążył wstartować przed awarią mikrofonu — musi zostać
+        // anulowany, inaczej zostaje w pamięci z wczytanym modelem.
+        #expect(log.entries.contains("asr.cancel"))
+    }
+
+    @Test("błąd finalizacji ląduje w stanie błędu i zachowuje szkic")
+    func finishFailure() async {
+        let rig = DictationCoordinatorStartStopTests.makeRig()
+        rig.coordinator.markModelReady()
+        rig.asr.finishError = DummyError()
+
+        await rig.coordinator.start()
+        rig.asr.emit("to co udało się zebrać", confirmed: true)
+        try? await Task.sleep(for: .milliseconds(80))
+        await rig.coordinator.stop()
+
+        #expect(rig.coordinator.state == .error("silnik padł"))
+        // Migawka poszła do schowka i szkicu, bo to jedyny ślad po nagraniu.
+        #expect(rig.clipboard.written == ["to co udało się zebrać"])
+        #expect(rig.drafts.stored == "to co udało się zebrać")
+        #expect(rig.log.entries.contains("asr.cancel"))
+        #expect(rig.background.endCount == 1)
+    }
+
+    @Test("czas trwania rekordu liczony z zegara wstrzykniętego")
+    func durationUsesInjectedClock() async {
+        let log = CallLog()
+        var ticks = [
+            Date(timeIntervalSince1970: 100),
+            Date(timeIntervalSince1970: 142)
+        ]
+        let records = FakeRecordStore(log: log)
+        let asr = FakeTranscriber(log: log)
+        asr.finalText = "coś"
+        let coordinator = DictationCoordinator(
+            tap: FakeTap(log: log), transcriber: asr,
+            clipboard: FakeClipboard(log: log), drafts: FakeDraftStore(log: log),
+            records: records, background: FakeBackgroundActivity(log: log),
+            now: { ticks.isEmpty ? Date() : ticks.removeFirst() }
+        )
+        coordinator.markModelReady()
+
+        await coordinator.start()
+        await coordinator.stop()
+
+        #expect(records.saved.count == 1)
+        #expect(abs(records.saved[0].duration - 42) < 0.001)
+    }
+}
