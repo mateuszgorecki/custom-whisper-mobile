@@ -8,8 +8,8 @@ Nic nie opuszcza telefonu — poza jednorazowym pobraniem modelu.
 > **Status: kod kompletny, faza 0 zmierzona na iPhonie 15.** Cała logika ma
 > testy jednostkowe (50, zielone). Model mieści się w 29 MB RAM, transkrypcja
 > polskiego wychodzi bardzo dobrze, `finish()` trwa 0,09 s. Zostaje lista
-> kontrolna fazy 5 i test schowka w tle.
-> Szczegóły w sekcji [Czego jeszcze nie wiemy](#czego-jeszcze-nie-wiemy).
+> kontrolna fazy 5.
+> Szczegóły w sekcji [Co zmierzone, co zostało](#co-zmierzone-co-zostało).
 
 ## Jak działa
 
@@ -44,16 +44,22 @@ Szczegóły w [pomiarze fazy 0](docs/superpowers/measurements/faza-0-spike.md).
 
 ```bash
 brew install xcodegen
+export XCODE_DEVELOPMENT_TEAM=XXXXXXXXXX   # Twój Team ID, najlepiej w ~/.zshrc
 xcodegen generate
 open CustomWhisperMobile.xcodeproj
 ```
 
-Zespół podpisujący jest w `project.yml` (`DEVELOPMENT_TEAM`), nie w interfejsie
-Xcode — inaczej każde `xcodegen generate` kasowałoby ten wybór. Podepnij
-iPhone'a, ⌘R.
+Podepnij iPhone'a, ⌘R.
 
-Obecnie wpisany jest darmowy zespół osobisty (`AN86S7QN5M`). Buildy z takiego
-konta wygasają po 7 dniach i wymagają ponownej instalacji.
+Zespół podpisujący wchodzi do projektu ze zmiennej środowiskowej, a nie z
+interfejsu Xcode — wybór klikniętego w Xcode zespołu kasowałoby każde kolejne
+`xcodegen generate`. Team ID znajdziesz w
+[developer.apple.com/account](https://developer.apple.com/account) →
+Membership. Bez tej zmiennej projekt się wygeneruje, ale Xcode poprosi o
+wybranie zespołu przy pierwszym buildzie.
+
+Darmowe konto Apple Developer wystarczy; buildy z takiego zespołu wygasają po
+7 dniach i wymagają ponownej instalacji.
 
 ## Konfiguracja Back Tapa
 
@@ -83,10 +89,7 @@ nagrywania spoza pierwszego planu, więc apka musi wejść na wierzch.
 **Licznika czasu nagrania.** Wskaźnik poziomu i status wystarczają jako oznaka
 życia; drugi animowany element konkurowałby z tekstem na żywo.
 
-## Czego jeszcze nie wiemy
-
-Dwie rzeczy są w kodzie założeniami, nie pomiarami — obie do rozstrzygnięcia
-przy pierwszym uruchomieniu na iPhonie:
+## Co zmierzone, co zostało
 
 Faza 0 na iPhonie 15 zamknęła największe ryzyka projektu:
 
@@ -98,7 +101,6 @@ Faza 0 na iPhonie 15 zamknęła największe ryzyka projektu:
 - **Okno finalizacji po swipe'cie jest darmowe** — `finish()` trwa 0,09 s przy
   budżecie 25 s, więc ryzyko „nie zdążymy domknąć po swipe oucie" znika.
 - **Model waży 483 MB**, nie ~600 MB jak zakładał spec.
-
 - **Zapis do schowka z tła NIE działa** (iOS 26.5.2) — system odrzuca go przez
   `PBErrorDomain Code=11`, i to mimo ważnego zasobu tła. Dlatego migawka leci
   przy `scenePhase == .inactive`, w ostatniej chwili, w której iOS na to
@@ -106,11 +108,8 @@ Faza 0 na iPhonie 15 zamknęła największe ryzyka projektu:
   a nie pełny wynik finalizacji; pełny jest po powrocie pod „Kopiuj tekst"
   i w historii.
 
-Została jedna niewiadoma:
-
-| Co | Gdzie siedzi | Jak rozstrzygnąć |
-|---|---|---|
-| Czy „Dyktuj" pojawia się na liście Back Tapa bez budowania skrótu | — | faza 5, punkt 1a |
+Została jedna niewiadoma: czy „Dyktuj" pojawia się na liście Back Tapa bez
+ręcznego budowania skrótu w apce Skróty (faza 5, punkt 1a).
 
 ## Testy
 
@@ -128,4 +127,9 @@ weryfikuje lista kontrolna w `docs/superpowers/measurements/`.
 
 - [Spec designu](docs/superpowers/specs/2026-07-30-ios-dictation-design.md)
 - [Plan implementacji](docs/superpowers/plans/2026-07-30-ios-dictation.md)
+- [Pomiar fazy 0](docs/superpowers/measurements/faza-0-spike.md)
 - [Lista kontrolna fazy 5](docs/superpowers/measurements/faza-5-lista-kontrolna.md)
+
+## Licencja
+
+[MIT](LICENSE). Model Parakeet TDT v3 i FluidAudio mają własne licencje.
