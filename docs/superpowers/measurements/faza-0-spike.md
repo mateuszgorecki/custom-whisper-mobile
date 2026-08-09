@@ -16,7 +16,7 @@ jest kolumna „pierwszy update".
 | RAM po wczytaniu modelu | 28 MB | 21 MB |
 | Czas wczytania modelu (z pobraniem) | 189,2 s | 282,6 s |
 | **Rozmiar modelu na dysku** | **483 254 213 bajtów** | to samo |
-| Zapis do schowka z tła | **Z-TLA-OK** | niesprawdzone |
+| Zapis do schowka z tła | **NIE DZIAŁA** (patrz niżej) | niesprawdzone |
 
 ## Wyniki na urządzeniu
 
@@ -149,7 +149,7 @@ Konsekwencje, przyjęte świadomie:
 
 ## Czego ten pomiar NIE rozstrzygnął
 
-## Czego ten pomiar NIE rozstrzygnął
-
 - Peak RAM przy dyktowaniu 10-minutowym (tu mierzono 60 s) — punkt 21 listy
   kontrolnej fazy 5.
+- Czy „Dyktuj" pojawia się na liście Back Tapa bez ręcznie zbudowanego skrótu —
+  punkt 1a listy kontrolnej fazy 5.
