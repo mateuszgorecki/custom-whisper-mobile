@@ -12,7 +12,13 @@ code_lines() {
   awk '{ line=$0; sub(/^[ \t]+/, "", line); if (line ~ /^\/\//) next; print FILENAME ":" FNR ":" $0 }' "$@"
 }
 # Plik bez komentarzy (// i /* */), w jednej linii: wykrywa formy wieloliniowe i ignoruje komentarze.
-flat() { perl -0777 -pe 's{/\*.*?\*/}{ }gs; s{(?<!:)//[^\n]*}{}g; s/\s+/ /g' "$1"; }
+FLATDIR=$(mktemp -d); export FLATDIR; trap 'rm -rf "$FLATDIR"' EXIT
+# Jeden proces perl splaszcza wszystkie pliki Swift naraz (cache w $FLATDIR); flat() czyta z cache.
+find CustomWhisperMobile CustomWhisperMobileTests -name '*.swift' 2>/dev/null | sort | xargs perl -0777 -e '
+  for my $f (@ARGV) { open(my $h, "<", $f) or next; local $/; my $t = <$h>; close $h;
+    $t =~ s{/\*.*?\*/}{ }gs; $t =~ s{(?<!:)//[^\n]*}{}g; $t =~ s/\s+/ /g;
+    (my $n = $f) =~ s{/}{_}g; open(my $o, ">", "$ENV{FLATDIR}/$n") or die; print $o $t; close $o; }' 
+flat() { local c="$FLATDIR/${1//\//_}"; [ -f "$c" ] && cat "$c"; }
 # fhits <regex-ERE> <pliki...> — dopasowania w plikach po flat() (plik: dopasowanie).
 fhits() {
   local re="$1" f; shift
@@ -31,17 +37,22 @@ pin_block=$(awk '/^packages:/{p=1;next} p && /^[^ #]/{p=0} p' project.yml)
 fa_block=$(printf '%s\n' "$pin_block" | awk '/^  FluidAudio:/{f=1;next} f && /^  [^ ]/{f=0} f')
 printf '%s\n' "$fa_block" | grep -Eq '^[[:space:]]+exactVersion:[[:space:]]*"?0\.7\.9"?[[:space:]]*$' \
   || bad pin "FluidAudio w project.yml musi miec dokladnie exactVersion: \"0.7.9\" (nowsze wydania: inny menedzer streamingu)"
+printf '%s\n' "$fa_block" | grep -Eq '^[[:space:]]+url:[[:space:]]*"?https://github\.com/FluidInference/FluidAudio(\.git)?"?[[:space:]]*$' \
+  || bad pin "FluidAudio w project.yml: url musi byc https://github.com/FluidInference/FluidAudio.git (nie fork)"
 printf '%s\n' "$fa_block" | grep -Eq '^[[:space:]]+(from|majorVersion|minorVersion|version|branch|revision|upToNext[A-Za-z]*):' \
   && bad pin "FluidAudio w project.yml: zakres/galaz zamiast exactVersion"
 
 # [deps] jedyna zaleznosc to FluidAudio — zadnej telemetrii ani SDK.
 names=$(printf '%s\n' "$pin_block" | grep -E '^  [A-Za-z0-9_.-]+:[[:space:]]*$' | tr -d ' :')
 [ "$names" = "FluidAudio" ] || bad deps "packages w project.yml: tylko FluidAudio (jest: $(echo $names))"
-h=$(swift_app | xargs grep -nE '^[[:space:]]*(@_exported[[:space:]]+)?import[[:space:]]+(Firebase|Sentry|Amplitude|Mixpanel|Crashlytics|Segment|PostHog|TelemetryDeck|Datadog|Bugsnag|AppsFlyer|Adjust|OneSignal)' 2>/dev/null || true)
+h=$(swift_app | xargs grep -nE '^[[:space:]]*(@[A-Za-z_]+[[:space:]]+)*import[[:space:]]+((struct|class|enum|protocol|typealias|func|var|let)[[:space:]]+)?(Firebase|Sentry|Amplitude|Mixpanel|Crashlytics|Segment|PostHog|TelemetryDeck|Datadog|Bugsnag|AppsFlyer|Adjust|OneSignal)' 2>/dev/null || true)
 [ -z "$h" ] || bad deps "import SDK analityczny: $h"
 
+h=$(grep -nE '^[[:space:]]*-[[:space:]]*(framework|carthage|bundle):' project.yml 2>/dev/null || true)
+[ -z "$h" ] || bad deps "project.yml: dolaczony framework spoza SwiftPM: $h"
+
 # [net] zero sieci w kodzie apki poza pobraniem modelu przez FluidAudio.
-h=$(fhits '\b(URLSession|URLRequest|NWConnection|WKWebView|CFNetwork|CFReadStream|CFHTTP|URLProtocol)\b|NSURLSession|\b(String|Data|NSString|NSData)[[:space:]]*\([[:space:]]*contentsOf:' $(swift_app))
+h=$(fhits '\b(URLSession|URLRequest|NWConnection|WKWebView|CFNetwork|CFReadStream|CFHTTP|URLProtocol)\b|NSURLSession|NSURLConnection|\bAsyncImage\b|\bURLComponents\b|\b(String|Data|NSString|NSData)[[:space:]]*\([[:space:]]*contentsOf:' $(swift_app))
 h2=$(fhits 'URL[[:space:]]*\([[:space:]]*string:[^)]*' $(swift_app) | grep -v 'UIApplication\.openSettingsURLString' || true)
 h="$h$h2"
 [ -z "$h" ] || bad net "kod apki laczy sie z siecia: $h"
@@ -80,6 +91,8 @@ for f in $(swift_app); do
 done > "$tmp_order"
 if [ -s "$tmp_order" ]; then bad order "stream() poza petla for w jednym Task: $(cat "$tmp_order")"; fi
 rm -f "$tmp_order"
+h=$(fhits '(addTask|async[[:space:]]+let)[^}]{0,200}\.stream[[:space:]]*\(' $(swift_app))
+[ -z "$h" ] || bad order "stream() w addTask / async let (wspolbiezne wywolania): $h"
 # jeden konsument: dokladnie jedno wywolanie `.stream(` w kodzie apki.
 n=$(for f in $(swift_app); do flat "$f" | grep -oE '\.stream[[:space:]]*\(' || true; done | wc -l | tr -d ' ')
 [ "$n" = 1 ] || bad order "oczekiwano dokladnie 1 wywolania .stream( (jeden konsument), jest $n"
@@ -101,14 +114,14 @@ if [ -f "$mt" ]; then
 fi
 
 # [core] Core/ nie zna adapterow ani frameworkow sprzetowych — testowalny bez urzadzenia.
-h=$(hits ':[0-9]+:[[:space:]]*import[[:space:]]+(UIKit|SwiftUI|SwiftData|FluidAudio|Network|AppIntents|CoreML)|\b(UIApplication|UIPasteboard|UserDefaults|MicrophoneTap|StreamingTranscriber|ModelStore|AVAudioEngine|AVAudioSession|ModelContext)\b' $(find CustomWhisperMobile/Core -name '*.swift' 2>/dev/null | sort))
+h=$(hits ':[0-9]+:[[:space:]]*(@[A-Za-z_]+[[:space:]]+)*import[[:space:]]+((struct|class|enum|protocol|typealias|func|var|let)[[:space:]]+)?(UIKit|SwiftUI|SwiftData|FluidAudio|Network|AppIntents|CoreML)|\b(UIApplication|UIPasteboard|UserDefaults|MicrophoneTap|StreamingTranscriber|ModelStore|AVAudioEngine|AVAudioSession|ModelContext)\b' $(find CustomWhisperMobile/Core -name '*.swift' 2>/dev/null | sort))
 [ -z "$h" ] || bad core "Core/ zalezy od adaptera/frameworku sprzetowego: $h"
 
 # [iso] FluidAudio tylko w StreamingTranscriber i ModelStore; mikrofon i silnik nie znaja siebie.
-h=$(swift_app | grep -vE '/(StreamingTranscriber|ModelStore)\.swift$' | xargs grep -nE '^[[:space:]]*import[[:space:]]+FluidAudio' 2>/dev/null || true)
+h=$(swift_app | grep -vE '/(StreamingTranscriber|ModelStore)\.swift$' | xargs grep -nE '^[[:space:]]*(@[A-Za-z_]+[[:space:]]+)*import[[:space:]]+((struct|class|enum|protocol|typealias|func|var|let)[[:space:]]+)?FluidAudio' 2>/dev/null || true)
 [ -z "$h" ] || bad iso "import FluidAudio poza StreamingTranscriber/ModelStore: $h"
 [ -f CustomWhisperMobile/Services/MicrophoneTap.swift ] && {
-  h=$(hits '\b(Transcribing|StreamingTranscriber|StreamingAsrManager|AsrModels|DictationCoordinator)\b|:[0-9]+:[[:space:]]*import[[:space:]]+FluidAudio' CustomWhisperMobile/Services/MicrophoneTap.swift)
+  h=$(hits '\b(Transcribing|StreamingTranscriber|StreamingAsrManager|AsrModels|DictationCoordinator)\b|:[0-9]+:[[:space:]]*(@[A-Za-z_]+[[:space:]]+)*import[[:space:]]+((struct|class|enum|protocol|typealias|func|var|let)[[:space:]]+)?FluidAudio' CustomWhisperMobile/Services/MicrophoneTap.swift)
   [ -z "$h" ] || bad iso "MicrophoneTap zna silnik/koordynatora: $h"
 }
 [ -f CustomWhisperMobile/Services/StreamingTranscriber.swift ] && {
@@ -131,7 +144,7 @@ fi
 h=$(hits '\bXCT[A-Za-z]*|import[[:space:]]+XCTest' $(swift_tests))
 [ -z "$h" ] || bad tests "XCTest zamiast Swift Testing: $h"
 for f in $(swift_tests); do
-  grep -Eq '@Test|@Suite' "$f" && { grep -Eq '^[[:space:]]*import[[:space:]]+Testing' "$f" || bad tests "$f: @Test bez import Testing"; }
+  grep -Eq '@Test|@Suite' "$f" && { grep -Eq '^[[:space:]]*(@[A-Za-z_]+[[:space:]]+)*import[[:space:]]+((struct|class|enum|protocol|typealias|func|var|let)[[:space:]]+)?Testing' "$f" || bad tests "$f: @Test bez import Testing"; }
 done
 
 # [team] zespol podpisujacy tylko ze zmiennej srodowiskowej; projekt generowany, nie commitowany.
