@@ -111,22 +111,6 @@ wszystkie trzy stopnie, zamiast przyjmować najniższy na wiarę.
 Ekran nie może wyglądać na zawieszony w czasie pierwszego okna — poziom wejścia
 i „Słucham…" muszą żyć od pierwszej sekundy.
 
-API:
-
-```swift
-actor StreamingAsrManager {
-    func start(models: AsrModels, source: AudioSource) async throws
-    func streamAudio(_ buffer: AVAudioPCMBuffer)   // konwersja w środku
-    var transcriptionUpdates: AsyncStream<StreamingTranscriptionUpdate>
-    func finish() async throws -> String
-    func cancel() async
-}
-```
-
-`streamAudio` przyjmuje surowy `AVAudioPCMBuffer` i sam konwertuje do 16 kHz
-mono Float32 — ręczna obsługa `AVAudioConverter` z macOS-owego `AudioRecorder`
-(linie 99–143) jest zbędna.
-
 ## Przepływ użytkownika
 
 ```
@@ -172,80 +156,9 @@ z CHANGELOG-iem i bumpem wersji przy każdej zmianie.
 Nowe repo `playground/customWhisperMobile`, projekt generowany XcodeGenem
 (`project.yml` źródłem prawdy), tak jak w wersji macOS.
 
-### Moduły
-
-```
-CustomWhisperMobile/
-  App.swift                     — entry, kontener SwiftData
-  Core/
-    DictationCoordinator.swift  — @Observable, jedyny właściciel stanu
-    DictationState.swift        — enum stanu
-  Services/
-    MicrophoneTap.swift         — AVAudioSession + AVAudioEngine → bufory
-    StreamingTranscriber.swift  — opakowanie StreamingAsrManager
-    ModelStore.swift            — pobranie i wczytanie AsrModels, progres
-    Clipboard.swift             — protokół + UIPasteboard
-    DraftStore.swift            — szkic odzyskiwania
-  Models/
-    TranscriptionRecord.swift   — SwiftData (kopia z macOS)
-  Intents/
-    StartDictationIntent.swift  — App Intent + AppShortcutsProvider
-  Views/
-    DictationView.swift         — tekst na żywo, poziom, stop, status modelu
-    HistoryView.swift
-```
-
 Bez ekranu Ustawień. Model to zawsze v3 (bo polski), auto-kopiowanie zawsze
 włączone, historia zawsze zapisywana — nie ma czego ustawiać. Status pobierania
 modelu wchodzi inline w `DictationView`.
-
-### Odpowiedzialności
-
-| Moduł | Robi | Zależy od |
-|---|---|---|
-| `MicrophoneTap` | sesja audio, tap na wejściu, poziom RMS | AVFoundation |
-| `StreamingTranscriber` | karmi ASR buforami, wystawia volatile/confirmed | FluidAudio |
-| `ModelStore` | pobranie ~600 MB, progres, stan wczytania | FluidAudio |
-| `DraftStore` | zrzut i odczyt niedokończonego tekstu | UserDefaults |
-| `Clipboard` | `write(_:)` | UIKit |
-| `DictationCoordinator` | skleja powyższe, przejścia stanów, zapis | wszystkie + SwiftData |
-
-`MicrophoneTap` i `StreamingTranscriber` nie wiedzą o sobie nawzajem —
-koordynator przepina bufory. Dzięki temu mikrofon testuje się bez modelu, a
-model bez mikrofonu.
-
-## Stan
-
-```swift
-enum DictationState: Equatable {
-    case modelUnavailable(needsDownload: Bool)  // niegotowy do użycia
-    case preparingModel(Double)                 // progres 0...1
-    case idle                                   // wczytany, gotowy
-    case recording
-    case finalizing                             // domykanie streamingu
-    case error(String)
-}
-
-@Observable final class DictationCoordinator {
-    private(set) var state: DictationState = .modelUnavailable(needsDownload: true)
-    private(set) var confirmedText = ""   // narasta co ~11 s
-    private(set) var volatileText  = ""   // podmieniany co ~1 s
-    private(set) var elapsed: TimeInterval = 0
-    private(set) var level: Float = 0
-
-    var displayText: String { confirmedText + volatileText }
-}
-```
-
-Rozdzielenie `confirmed` / `volatile` służy UI: volatile renderowany
-przygaszony, żeby było widać, że ten fragment może się jeszcze zmienić.
-
-`modelUnavailable(needsDownload:)` rozróżnia dwie sytuacje, które dla
-użytkownika wyglądają zupełnie inaczej: `true` to pierwsze uruchomienie i
-pobranie ~600 MB, `false` to model leżący na dysku, ale wyładowany z pamięci
-(po ostrzeżeniu o pamięci) — wczytanie z dysku trwa sekundy i nie wymaga sieci.
-`preparingModel(Double)` obsługuje oba przypadki, różniąc się tylko etykietą
-postępu.
 
 ## Przepływy
 
@@ -277,17 +190,6 @@ drogą do Back Tapa i plan tak go opisuje.
 podwójnie zła: nic nie dzieje się teraz, a przy najbliższym powrocie do apki
 rusza nagrywanie, którego nikt nie zamawiał. Intent musi więc działać
 natychmiast, gdy apka żyje, a flaga potrzebuje krótkiego terminu ważności.
-
-### Nagrywanie
-
-```
-MicrophoneTap ──bufor──→ coordinator ──→ StreamingTranscriber.streamAudio()
-              ──poziom─→ coordinator
-
-StreamingTranscriber.updates (AsyncStream) ──→ coordinator
-      isConfirmed  → confirmedText += text; volatileText = ""; DraftStore.save()
-      !isConfirmed → volatileText = text
-```
 
 ### Stop
 
@@ -379,65 +281,10 @@ odzyskania wraca przy każdym uruchomieniu.
 
 ## Testy
 
-### Szwy
-
-```swift
-protocol AudioTapping {
-    var onBuffer: ((AVAudioPCMBuffer) -> Void)? { get set }
-    var onLevel:  ((Float) -> Void)? { get set }
-    func start() throws
-    func stop()
-}
-
-protocol Transcribing {
-    func start() async throws
-    func stream(_ buffer: AVAudioPCMBuffer)
-    var updates: AsyncStream<TranscriptUpdate> { get }
-    func finish() async throws -> String
-    func cancel() async
-}
-
-protocol ClipboardWriting { func write(_ text: String) }
-```
-
-`TranscriptUpdate` (`text`, `isConfirmed`) to typ własny, nie
-`StreamingTranscriptionUpdate` z FluidAudio — testy koordynatora nie zależą od
-biblioteki, a podmiana silnika ich nie rusza.
-
-### Zakres testów jednostkowych
-
-`DictationCoordinator` niesie ciężar:
-
-- start → `.recording`
-- update `isConfirmed` → `confirmedText` rośnie, `volatileText` czyszczony
-- update `!isConfirmed` → `volatileText` podmieniony, `confirmedText` nietknięty
-- stop → schowek zapisany **przed** rekordem (kolejność, nie tylko fakt)
-- pusty wynik → schowek nienadpisany, rekord niezapisany
-- przerwanie w trakcie → finalizuje jak stop
-- ostrzeżenie o pamięci w trakcie → finalizuje
-- Back Tap gdy `.recording` → stop, nie restart
-- start gdy `.modelUnavailable` → nie nagrywa
-- ostrzeżenie o pamięci gdy `.idle` → model wyładowany, stan
-  `.modelUnavailable(needsDownload: false)`, kolejny start wczytuje z dysku bez
-  pobierania
-
-`DraftStore` — zapis przy potwierdzonym chunku, wyczyszczenie po finalizacji,
-wykrycie przy starcie.
-
-`TranscriptionRecord` — formatery, przeniesione z macOS wraz z istniejącym
-`TranscriptionRecordTests`.
-
 ### Poza testami jednostkowymi
 
 `MicrophoneTap` to głównie konfiguracja `AVAudioSession`; symulator nie ma
-wejścia audio, a atrapowanie AVFoundation testowałoby atrapę. Lista kontrolna
-na urządzeniu:
-
-- Back Tap z zablokowanego ekranu i z innej apki
-- odmowa zgody → ekran z linkiem → nadanie zgody bez restartu
-- **połączenie przychodzące w trakcie dyktowania** → tekst ocalał
-- pobranie modelu na Wi-Fi, przerwanie sieci w połowie
-- dyktowanie 10 min → obserwacja RAM w Instruments
+wejścia audio, a atrapowanie AVFoundation testowałoby atrapę.
 
 ### Metoda
 
@@ -470,28 +317,6 @@ Odrzucone świadomie:
   15 obok Parakeeta nie ma na to pamięci, a wołanie po sieci łamie „w pełni
   lokalnie".
 - **Wybór v2/v3** — v2 jest angielski, dyktowanie jest polskie.
-
-## Kolejność realizacji
-
-**Faza 0 — spike pomiarowy.** Goły projekt, wczytanie v3 na iPhonie 15,
-przepuszczenie gotowego nagrania przez `StreamingAsrManager`. Dwie liczby: peak
-RAM i czy A16 nadąża w czasie rzeczywistym. Bramka decyzyjna: streaming czy
-batch.
-
-**Faza 1 — rdzeń, TDD, zero UI.** `DictationCoordinator`, protokoły, atrapy,
-`DraftStore`. Cała logika przejść i kolejności zamknięta w testach przed
-pierwszym widokiem.
-
-**Faza 2 — adaptery.** `MicrophoneTap`, `StreamingTranscriber`, `ModelStore`,
-`Clipboard`.
-
-**Faza 3 — UI.** `DictationView`, `HistoryView`. Po tej fazie dyktowanie
-działa.
-
-**Faza 4 — Back Tap.** Intent, `AppShortcutsProvider`, wpięcie w `scenePhase`.
-
-**Faza 5 — hartowanie.** Przerwania, route, pamięć, zgody, lista kontrolna na
-urządzeniu.
 
 ## Ryzyka
 
