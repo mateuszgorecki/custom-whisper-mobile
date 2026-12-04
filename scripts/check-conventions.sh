@@ -72,6 +72,14 @@ done > "$tmp_order"
 if [ -s "$tmp_order" ]; then bad order "stream() poza petla for w jednym Task: $(cat "$tmp_order")"; fi
 rm -f "$tmp_order"
 
+# [copy] tap mikrofonu przekazuje dalej kopie bufora, nigdy bufor z installTap.
+mt=CustomWhisperMobile/Services/MicrophoneTap.swift
+if [ -f "$mt" ]; then
+  code_lines "$mt" | grep -Eq 'copy\(of:[[:space:]]*buffer\)' || bad copy "MicrophoneTap: brak kopii bufora (copy(of: buffer))"
+  h=$(hits 'onBuffer\((buffer|\$0|b)\)' "$mt")
+  [ -z "$h" ] || bad copy "MicrophoneTap oddaje oryginalny bufor: $h"
+fi
+
 # [core] Core/ nie zna adapterow ani frameworkow sprzetowych — testowalny bez urzadzenia.
 h=$(hits ':[0-9]+:[[:space:]]*import[[:space:]]+(UIKit|SwiftUI|SwiftData|FluidAudio|Network|AppIntents|CoreML)|\b(UIApplication|UIPasteboard|UserDefaults|MicrophoneTap|StreamingTranscriber|ModelStore|AVAudioEngine|AVAudioSession|ModelContext)\b' $(find CustomWhisperMobile/Core -name '*.swift' 2>/dev/null | sort))
 [ -z "$h" ] || bad core "Core/ zalezy od adaptera/frameworku sprzetowego: $h"
@@ -100,7 +108,7 @@ for f in $(swift_tests); do
 done
 
 # [team] zespol podpisujacy tylko ze zmiennej srodowiskowej; projekt generowany, nie commitowany.
-h=$(git ls-files 2>/dev/null | grep -vE '^(docs/|README\.md$)' | xargs grep -nIE '(DEVELOPMENT_TEAM|DevelopmentTeam|developmentTeam)[[:space:]"]*[:=][[:space:]"]*[A-Z0-9]{10}\b' 2>/dev/null || true)
+h=$(git ls-files 2>/dev/null | grep -vE '^(docs/|README\.md$|scripts/check-conventions\.test\.sh$)' | xargs grep -nIE '(DEVELOPMENT_TEAM|DevelopmentTeam|developmentTeam)[[:space:]"]*[:=][[:space:]"]*[A-Z0-9]{10}\b' 2>/dev/null || true)
 [ -z "$h" ] || bad team "wpisany na stale Team ID: $h"
 grep -Eq '^[[:space:]]+DEVELOPMENT_TEAM:[[:space:]]*\$\{XCODE_DEVELOPMENT_TEAM\}[[:space:]]*$' project.yml || bad team "project.yml: DEVELOPMENT_TEAM musi byc \${XCODE_DEVELOPMENT_TEAM}"
 h=$(git ls-files 2>/dev/null | grep -E '\.xcodeproj(/|$)|\.xcworkspace(/|$)|xcuserdata' || true)

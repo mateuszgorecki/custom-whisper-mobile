@@ -6,7 +6,7 @@ wróć do swojej apki i wklej.
 Nic nie opuszcza telefonu — poza jednorazowym pobraniem modelu.
 
 > **Status: kod kompletny, faza 0 zmierzona na iPhonie 15.** Cała logika ma
-> testy jednostkowe (50, zielone). Model mieści się w 29 MB RAM, transkrypcja
+> testy jednostkowe. Model mieści się w 29 MB RAM, transkrypcja
 > polskiego wychodzi bardzo dobrze, `finish()` trwa 0,09 s. Zostaje lista
 > kontrolna fazy 5.
 > Szczegóły w sekcji [Co zmierzone, co zostało](#co-zmierzone-co-zostało).

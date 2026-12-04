@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Dowod czerwone/zielone dla scripts/check-conventions.sh: obecne drzewo przechodzi,
-# Wymaga GNU sed/cp (Linux). Uruchamia go checks.sh na stanowisku, nie macOS.
 # kazda zlamana forma reguly pada z wlasciwym znacznikiem [regula].
+# Wymaga GNU sed/cp (Linux); uruchamiany na stanowisku, nie na macOS.
 set -u
 SRC="$(git rev-parse --show-toplevel)"
 CHECK="$SRC/scripts/check-conventions.sh"
@@ -69,6 +69,10 @@ red order 'Task.detached'                    "printf 'func g(_ t: Transcribing, 
 red order 'petla for z Task w srodku'        "printf 'func h(_ t: Transcribing, bs: [AVAudioPCMBuffer]) {\n    for b in bs { Task { await t.stream(b) } }\n}\n' >> $SW/Core/DictationCoordinator.swift"
 red order 'Task { @MainActor in } z petla pod' "printf 'func k(_ t: Transcribing, b: AVAudioPCMBuffer) {\n    Task { @MainActor in\n        await t.stream(b)\n    }\n}\n' >> $SW/Core/DictationCoordinator.swift"
 red order 'stream bez petli'                 "printf 'func m(_ t: Transcribing, b: AVAudioPCMBuffer) async {\n    await t.stream(b)\n}\n' >> $SW/Core/DictationCoordinator.swift"
+# copy
+red copy 'onBuffer(buffer) bez kopii'        "sed -i 's/onBuffer(copy)/onBuffer(buffer)/' $SW/Services/MicrophoneTap.swift"
+red copy 'onBuffer(\$0)'                    "sed -i 's/onBuffer(copy)/onBuffer(\$0)/' $SW/Services/MicrophoneTap.swift"
+red copy 'brak wywolania copy(of:)'          "sed -i 's/Self.copy(of: buffer)/nil as AVAudioPCMBuffer?/' $SW/Services/MicrophoneTap.swift"
 # core
 red core 'import UIKit w Core'               "sed -i '1i import UIKit' $SW/Core/DictationState.swift"
 red core 'UserDefaults w Core'               "echo 'let d = UserDefaults.standard' >> $SW/Core/TranscriptUpdate.swift"
