@@ -38,6 +38,7 @@ red pin 'branch'                             "sed -i 's/exactVersion: \"0.7.9\"/
 red pin 'minorVersion'                       "sed -i 's/exactVersion: \"0.7.9\"/minorVersion: \"0.7.9\"/' project.yml"
 red pin 'brak pinu'                          "sed -i '/exactVersion/d' project.yml"
 red pin 'exactVersion + dodatkowy zakres'    "sed -i 's/^    exactVersion: \"0.7.9\"/    exactVersion: \"0.7.9\"\n    from: \"0.7.0\"/' project.yml"
+red pin '0.8.0 (dokladna, ale nowsza)'       "sed -i 's/exactVersion: \"0.7.9\"/exactVersion: \"0.8.0\"/' project.yml"
 # deps
 red deps 'drugi pakiet'                      "sed -i 's/^targets:/  Sentry:\n    url: https:\/\/github.com\/getsentry\/sentry-cocoa.git\n    exactVersion: \"8.0.0\"\n\ntargets:/' project.yml"
 red deps 'import Firebase'                   "sed -i '1i import FirebaseAnalytics' $SW/App.swift"
@@ -49,6 +50,11 @@ red net 'URLRequest'                         "echo 'let r = URLRequest(url: u)' 
 red net 'Data(contentsOf: https)'            "echo 'let d = try Data(contentsOf: URL(string: \"https://x.pl\")!)' >> $SW/Services/DraftStore.swift"
 red net 'WKWebView'                          "echo 'let w = WKWebView()' >> $SW/Views/ModelGateView.swift"
 red net 'NWConnection'                       "echo 'let c = NWConnection(host: \"a\", port: 80, using: .tcp)' >> $SW/Services/ModelStore.swift"
+red net 'URL( wieloliniowe'                  "printf 'func u() {\n    let x = URL(\n        string: \"https://example.invalid/p\"\n    )\n}\n' >> $SW/Services/Clipboard.swift"
+red net 'String(contentsOf: zmienna)'        "printf 'func v(_ endpoint: URL) { _ = try? String(contentsOf: endpoint, encoding: .utf8) }\n' >> $SW/Services/Clipboard.swift"
+red net 'Data(contentsOf: zmienna)'          "printf 'func w(_ e: URL) { _ = try? Data(contentsOf: e) }\n' >> $SW/Services/Clipboard.swift"
+red net 'String(\n contentsOf:'              "printf 'func y(_ e: URL) { _ = try? String(\n contentsOf: e) }\n' >> $SW/Services/Clipboard.swift"
+red net 'URL(string: zmienna)'               "printf 'func z(_ s: String) { _ = URL(string: s) }\n' >> $SW/Services/Clipboard.swift"
 # bg
 red bg 'UIBackgroundModes w Info.plist'      "sed -i 's#<key>UILaunchScreen</key>#<key>UIBackgroundModes</key><array><string>audio</string></array><key>UILaunchScreen</key>#' $SW/Info.plist"
 red bg 'INFOPLIST_KEY_UIBackgroundModes'     "sed -i 's/^        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon/        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon\n        INFOPLIST_KEY_UIBackgroundModes: audio/' project.yml"
@@ -58,6 +64,8 @@ red bg 'RequestsOpenAccess'                  "printf '<key>RequestsOpenAccess</k
 # v3
 red v3 'AsrModelVersion.v2'                  "echo 'let v = AsrModelVersion.v2' >> $SW/Services/ModelStore.swift"
 red v3 'downloadAndLoad(version: .v2)'       "sed -i 's/downloadAndLoad(version: .v3)/downloadAndLoad(version: .v2)/' $SW/Services/ModelStore.swift"
+red v3 '.v2 z .v3 tylko w komentarzu'       "echo 'let c = AsrModels.defaultCacheDirectory(for: .v2) // formerly .v3' >> $SW/Services/ModelStore.swift"
+red v3 '.v1 / .v4'                           "echo 'let c = AsrModels.defaultCacheDirectory(for: .v4)' >> $SW/Services/ModelStore.swift"
 # coreml
 red coreml 'MLModelConfiguration'            "echo 'let c = MLModelConfiguration()' >> $SW/Services/StreamingTranscriber.swift"
 red coreml 'computeUnits'                    "echo 'cfg.computeUnits = .all' >> $SW/Services/ModelStore.swift"
@@ -73,6 +81,10 @@ red order 'stream bez petli'                 "printf 'func m(_ t: Transcribing, 
 red copy 'onBuffer(buffer) bez kopii'        "sed -i 's/onBuffer(copy)/onBuffer(buffer)/' $SW/Services/MicrophoneTap.swift"
 red copy 'onBuffer(\$0)'                    "sed -i 's/onBuffer(copy)/onBuffer(\$0)/' $SW/Services/MicrophoneTap.swift"
 red copy 'brak wywolania copy(of:)'          "sed -i 's/Self.copy(of: buffer)/nil as AVAudioPCMBuffer?/' $SW/Services/MicrophoneTap.swift"
+red order 'drugi konsument petla for await'  "printf 'func two(_ engine: Transcribing, _ buffers: AsyncStream<AVAudioPCMBuffer>) {\n    Task {\n        for await buffer in buffers {\n            await engine.stream(buffer)\n        }\n    }\n}\n' >> $SW/Core/DictationCoordinator.swift"
+red copy 'oryginal pod inna nazwa'           "sed -i 's/onBuffer(copy)/let borrowed = buffer; onBuffer(borrowed)/' $SW/Services/MicrophoneTap.swift"
+red copy 'onBuffer(copy ?? buffer)'          "sed -i 's/onBuffer(copy)/onBuffer(Optional(copy) ?? buffer)/' $SW/Services/MicrophoneTap.swift"
+red copy 'kopia + drugie onBuffer(buffer)'   "sed -i 's/            onBuffer(copy)/            onBuffer(copy)\n            onBuffer(buffer)/' $SW/Services/MicrophoneTap.swift"
 # core
 red core 'import UIKit w Core'               "sed -i '1i import UIKit' $SW/Core/DictationState.swift"
 red core 'UserDefaults w Core'               "echo 'let d = UserDefaults.standard' >> $SW/Core/TranscriptUpdate.swift"
@@ -90,6 +102,8 @@ red iso 'StreamingTranscriber zna MicrophoneTap'  "echo 'let m: MicrophoneTap? =
 red backup '= false'                         "sed -i 's/isExcludedFromBackup = true/isExcludedFromBackup = false/' $SW/Services/ModelStore.swift"
 red backup 'zakomentowane'                   "sed -i 's#^\\( *\\)values.isExcludedFromBackup = true#\\1// values.isExcludedFromBackup = true#' $SW/Services/ModelStore.swift"
 red backup 'usuniete'                        "sed -i '/isExcludedFromBackup/d' $SW/Services/ModelStore.swift"
+red backup 'wywolanie funkcji usuniete'       "sed -i '/Self.excludeFromBackup(cacheDirectory)/d' $SW/Services/ModelStore.swift"
+red backup 'wywolanie w komentarzu'          "sed -i 's#^\\( *\\)Self.excludeFromBackup(cacheDirectory)#\\1// Self.excludeFromBackup(cacheDirectory)#' $SW/Services/ModelStore.swift"
 # tests
 red tests 'import XCTest'                    "sed -i 's/^import Testing/import XCTest/' CustomWhisperMobileTests/DraftStoreTests.swift"
 red tests 'XCTAssertEqual'                   "echo 'func t() { XCTAssertEqual(1, 1) }' >> CustomWhisperMobileTests/Fakes.swift"

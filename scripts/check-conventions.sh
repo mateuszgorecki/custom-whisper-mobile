@@ -11,6 +11,13 @@ bad() { echo "BLAD [$1] $2" >&2; fail=1; }
 code_lines() {
   awk '{ line=$0; sub(/^[ \t]+/, "", line); if (line ~ /^\/\//) next; print FILENAME ":" FNR ":" $0 }' "$@"
 }
+# Plik bez komentarzy (// i /* */), w jednej linii: wykrywa formy wieloliniowe i ignoruje komentarze.
+flat() { perl -0777 -pe 's{/\*.*?\*/}{ }gs; s{(?<!:)//[^\n]*}{}g; s/\s+/ /g' "$1"; }
+# fhits <regex-ERE> <pliki...> — dopasowania w plikach po flat() (plik: dopasowanie).
+fhits() {
+  local re="$1" f; shift
+  for f in "$@"; do flat "$f" | grep -oE "$re" | sed "s#^#$f: #" || true; done
+}
 swift_app() { find CustomWhisperMobile -name '*.swift' 2>/dev/null | sort; }
 swift_tests() { find CustomWhisperMobileTests -name '*.swift' 2>/dev/null | sort; }
 hits() { # hits <regex> <pliki...>
@@ -22,8 +29,8 @@ hits() { # hits <regex> <pliki...>
 # [pin] FluidAudio przypiety dokladna wersja (exactVersion), nigdy zakres ani galaz.
 pin_block=$(awk '/^packages:/{p=1;next} p && /^[^ #]/{p=0} p' project.yml)
 fa_block=$(printf '%s\n' "$pin_block" | awk '/^  FluidAudio:/{f=1;next} f && /^  [^ ]/{f=0} f')
-printf '%s\n' "$fa_block" | grep -Eq '^[[:space:]]+exactVersion:[[:space:]]*"?[0-9]+\.[0-9]+\.[0-9]+"?[[:space:]]*$' \
-  || bad pin "FluidAudio w project.yml musi miec exactVersion: \"x.y.z\""
+printf '%s\n' "$fa_block" | grep -Eq '^[[:space:]]+exactVersion:[[:space:]]*"?0\.7\.9"?[[:space:]]*$' \
+  || bad pin "FluidAudio w project.yml musi miec dokladnie exactVersion: \"0.7.9\" (nowsze wydania: inny menedzer streamingu)"
 printf '%s\n' "$fa_block" | grep -Eq '^[[:space:]]+(from|majorVersion|minorVersion|version|branch|revision|upToNext[A-Za-z]*):' \
   && bad pin "FluidAudio w project.yml: zakres/galaz zamiast exactVersion"
 
@@ -34,7 +41,9 @@ h=$(swift_app | xargs grep -nE '^[[:space:]]*(@_exported[[:space:]]+)?import[[:s
 [ -z "$h" ] || bad deps "import SDK analityczny: $h"
 
 # [net] zero sieci w kodzie apki poza pobraniem modelu przez FluidAudio.
-h=$(hits '\b(URLSession|URLRequest|NWConnection|WKWebView|CFNetwork|CFReadStream|CFHTTP|URLProtocol)\b|NSURLSession|URL\(string:[^)]*https?:|Data\(contentsOf:|String\(contentsOf:[^)]*[uU][rR][lL]' $(swift_app))
+h=$(fhits '\b(URLSession|URLRequest|NWConnection|WKWebView|CFNetwork|CFReadStream|CFHTTP|URLProtocol)\b|NSURLSession|\b(String|Data|NSString|NSData)[[:space:]]*\([[:space:]]*contentsOf:' $(swift_app))
+h2=$(fhits 'URL[[:space:]]*\([[:space:]]*string:[^)]*' $(swift_app) | grep -v 'UIApplication\.openSettingsURLString' || true)
+h="$h$h2"
 [ -z "$h" ] || bad net "kod apki laczy sie z siecia: $h"
 
 # [bg] bez keyboard extension i bez UIBackgroundModes.
@@ -46,7 +55,7 @@ h=$(grep -nE 'INFOPLIST_KEY_UIBackgroundModes|UIBackgroundModes' project.yml 2>/
 [ -z "$h" ] || bad bg "project.yml: UIBackgroundModes: $h"
 
 # [v3] wylacznie model Parakeet v3 (v2 jest angielski).
-h=$(hits '\.v2\b|AsrModelVersion\.v2|\.tdtCtc110m|version:[[:space:]]*\.v[0-9]' $(swift_app) | grep -vE '\.v3\b' || true)
+h=$(fhits '\.v[0-9]+\b|\.tdtCtc110m' $(swift_app) | grep -vE '\.v3$' || true)
 [ -z "$h" ] || bad v3 "model inny niz v3: $h"
 
 # [coreml] domyslna konfiguracja CoreML z FluidAudio zostaje nietknieta.
@@ -71,13 +80,24 @@ for f in $(swift_app); do
 done > "$tmp_order"
 if [ -s "$tmp_order" ]; then bad order "stream() poza petla for w jednym Task: $(cat "$tmp_order")"; fi
 rm -f "$tmp_order"
+# jeden konsument: dokladnie jedno wywolanie `.stream(` w kodzie apki.
+n=$(for f in $(swift_app); do flat "$f" | grep -oE '\.stream[[:space:]]*\(' || true; done | wc -l | tr -d ' ')
+[ "$n" = 1 ] || bad order "oczekiwano dokladnie 1 wywolania .stream( (jeden konsument), jest $n"
 
-# [copy] tap mikrofonu przekazuje dalej kopie bufora, nigdy bufor z installTap.
+# [copy] tap mikrofonu przekazuje dalej kopie bufora, nigdy bufor z installTap (pod zadna nazwa).
 mt=CustomWhisperMobile/Services/MicrophoneTap.swift
 if [ -f "$mt" ]; then
-  code_lines "$mt" | grep -Eq 'copy\(of:[[:space:]]*buffer\)' || bad copy "MicrophoneTap: brak kopii bufora (copy(of: buffer))"
-  h=$(hits 'onBuffer\((buffer|\$0|b)\)' "$mt")
-  [ -z "$h" ] || bad copy "MicrophoneTap oddaje oryginalny bufor: $h"
+  mtf=$(flat "$mt")
+  cv=$(printf '%s' "$mtf" | grep -oE '(let|var)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=[[:space:]]*Self\.copy\(of:[[:space:]]*buffer\)' | head -1 | sed -E 's/^(let|var)[[:space:]]+([A-Za-z0-9_]+).*/\2/')
+  [ -n "$cv" ] || bad copy "MicrophoneTap: brak kopii bufora (let X = Self.copy(of: buffer))"
+  calls=$(printf '%s' "$mtf" | grep -oE 'onBuffer[[:space:]]*\([^)]*\)' || true)
+  [ -n "$calls" ] || bad copy "MicrophoneTap: brak wywolania onBuffer(...)"
+  printf '%s\n' "$calls" | while IFS= read -r c; do
+    [ -z "$c" ] && continue
+    a=$(printf '%s' "$c" | sed -E 's/^onBuffer[[:space:]]*\([[:space:]]*//; s/[[:space:]]*\)$//')
+    [ "$a" = "$cv" ] || { echo "BLAD [copy] MicrophoneTap oddaje cos innego niz kopia ($cv): $c" >&2; echo 1 > "$tmp_order.copy"; }
+  done
+  [ -f "$tmp_order.copy" ] && { fail=1; rm -f "$tmp_order.copy"; }
 fi
 
 # [core] Core/ nie zna adapterow ani frameworkow sprzetowych — testowalny bez urzadzenia.
@@ -96,9 +116,16 @@ h=$(swift_app | grep -vE '/(StreamingTranscriber|ModelStore)\.swift$' | xargs gr
   [ -z "$h" ] || bad iso "StreamingTranscriber zna mikrofon: $h"
 }
 
-# [backup] model wykluczony z backupu iCloud.
-code_lines CustomWhisperMobile/Services/ModelStore.swift 2>/dev/null | grep -Eq 'isExcludedFromBackup[[:space:]]*=[[:space:]]*true' \
+# [backup] model wykluczony z backupu iCloud: przypisanie true ORAZ wywolanie funkcji.
+ms=CustomWhisperMobile/Services/ModelStore.swift
+msf=$(flat "$ms" 2>/dev/null)
+printf '%s' "$msf" | grep -Eq 'isExcludedFromBackup[[:space:]]*=[[:space:]]*true' \
   || bad backup "ModelStore musi ustawiac isExcludedFromBackup = true"
+fn=$(printf '%s' "$msf" | grep -oE 'func[[:space:]]+[A-Za-z0-9_]+[[:space:]]*\([^{]*\{[^{}]*isExcludedFromBackup[[:space:]]*=[[:space:]]*true' | head -1 | sed -E 's/^func[[:space:]]+([A-Za-z0-9_]+).*/\1/')
+if [ -n "$fn" ]; then
+  [ "$(printf '%s' "$msf" | grep -oE "$fn[[:space:]]*\(" | wc -l | tr -d ' ')" -ge 2 ] \
+    || bad backup "ModelStore: $fn() jest zdefiniowana, ale nigdzie nie wolana"
+fi
 
 # [tests] testy w Swift Testing, nie XCTest.
 h=$(hits '\bXCT[A-Za-z]*|import[[:space:]]+XCTest' $(swift_tests))
